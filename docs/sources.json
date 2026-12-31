@@ -10,7 +10,19 @@
       "subtitle": "Ultra-fast offline LAN & Web Share utility",
       "localizedDescription": "Transfer files, folders, links, and text at full LAN/hotspot Wi-Fi speed with zero internet, zero accounts, and persistent two-way sessions. Lean 1-App-ID build for SideStore & AltStore.",
       "tintColor": "3B82F6",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-31",
+          "localizedDescription": "Automated GitHub Actions release.",
+          "downloadURL": "https://github.com/jinsu-2005/send-locally-nearyby/releases/download/v0.1.0/LocalShare-v0.1.0-iOS-unsigned.ipa",
+          "size": 19654612,
+          "sha256": "426282549dd5e3d2d6210bae296cfd338b4af709079ef6454d2c47aaea92e266"
+        }
+      ],
+      "version": "0.1.0",
+      "downloadURL": "https://github.com/jinsu-2005/send-locally-nearyby/releases/download/v0.1.0/LocalShare-v0.1.0-iOS-unsigned.ipa",
+      "size": 19654612
     }
   ]
 }
