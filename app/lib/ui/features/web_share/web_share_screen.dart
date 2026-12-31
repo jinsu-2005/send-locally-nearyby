@@ -21,7 +21,7 @@ import '../send/apps_picker_sheet.dart';
 /// Smart Auto-Collapsing Web Share Screen:
 /// - 0 connected browsers -> big scannable QR + URL + 4-digit PIN
 /// - >= 1 connected browser -> auto-collapses QR/PIN into compact top status bar (`+ Show QR`)
-///   and expands the full Live Two-Way Web Share Room!
+///   and expands the live browser share room!
 class WebShareScreen extends ConsumerStatefulWidget {
   const WebShareScreen({super.key});
 
@@ -112,6 +112,84 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
     await ref.read(engineControllerProvider.notifier).sendTextOnWeb(txt);
   }
 
+  void _showBrowserHelp() {
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: SurfaceCard(
+              radius: 24,
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      TintedIconBadge(
+                        icon: LucideIcons.circleHelp,
+                        color: p.cyan,
+                        size: 36,
+                        iconSize: 18,
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'How Browser Sharing Works',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  _HelpBullet(
+                    icon: LucideIcons.download,
+                    color: p.emerald,
+                    title: 'Saving files on the browser',
+                    body:
+                        'Browsers cannot save files silently. Guests simply tap Download next to a file — even multi-GB videos stream straight to Downloads.',
+                  ),
+                  const SizedBox(height: 10),
+                  _HelpBullet(
+                    icon: LucideIcons.wifi,
+                    color: p.cyan,
+                    title: 'If the browser mentions HTTP',
+                    body:
+                        'Chrome or Edge may show an HTTP notice for local Wi-Fi addresses. Tap "Continue to site" — transfers stay 100% on your local Wi-Fi.',
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () => Navigator.of(sheetCtx).pop(),
+                    child: const Text('Got it'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _revealFile(String filePath) async {
     try {
       if (Platform.isWindows) {
@@ -189,7 +267,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                                         ? 'Off'
                                         : hasGuests
                                             ? '${ws.connectedClients.length} Connected'
-                                            : 'Waiting for Browser',
+                                            : 'Waiting',
                                     color: ws.running ? p.emerald : p.muted,
                                   ),
                                 ],
@@ -198,13 +276,19 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                               Text(
                                 ws.running
                                     ? (hasGuests
-                                        ? 'Two-way browser room is active — share files & links instantly'
-                                        : 'Scan QR or open the URL in Chrome, Safari, or Edge')
-                                    : 'Share with any friend\'s browser — zero app install & zero internet',
+                                        ? 'Browser connected — send & receive files or links'
+                                        : 'Scan QR or open URL in any browser')
+                                    : 'Share with any browser — no app install needed',
                                 style: TextStyle(fontSize: 12, color: p.muted),
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'How Web Share works',
+                          onPressed: _showBrowserHelp,
+                          icon: Icon(LucideIcons.circleHelp, size: 18, color: p.muted),
                         ),
                         Switch(
                           value: ws.running,
@@ -382,7 +466,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Open in Any Browser (or scan QR to auto-connect)',
+                                'Open in Browser',
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
@@ -604,7 +688,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
 
                 const SizedBox(height: 12),
 
-                // Two-Way Share Controls (Send Files / Media / Folder / Apps / Text to Browsers)
+                // Share Controls (Send Files / Media / Folder / Apps / Text to Browsers)
                 SurfaceCard(
                   borderColor: _dragging ? p.cyan : null,
                   tintColor: _dragging ? p.cyan : null,
@@ -760,7 +844,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                   ],
                 ],
 
-                // Live Two-Way Feed (Files uploaded from browsers & exchanged messages)
+                // Live Activity Feed (Files uploaded from browsers & exchanged messages)
                 if (webFeed.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   SurfaceCard(
@@ -936,6 +1020,42 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _HelpBullet extends StatelessWidget {
+  const _HelpBullet({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.body,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String body;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TintedIconBadge(icon: icon, color: color, size: 32, iconSize: 15),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text(body, style: TextStyle(fontSize: 12, color: p.muted, height: 1.35)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
