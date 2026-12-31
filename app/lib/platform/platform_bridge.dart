@@ -81,6 +81,7 @@ class PlatformBridge {
   bool _trayAvailable = false;
   bool get isTrayAvailable => _trayAvailable;
 
+  VoidCallback? _onShowWindow;
   Process? _windowsSoftApProcess;
 
   static bool get isDesktop =>
@@ -166,6 +167,7 @@ class PlatformBridge {
     required VoidCallback onQuit,
   }) async {
     if (!isDesktop) return;
+    _onShowWindow = onShowWindow;
     try {
       await windowManager.ensureInitialized();
       await windowManager.setTitle(BrandConfig.appName);
@@ -211,12 +213,70 @@ class PlatformBridge {
     } catch (_) {}
   }
 
+  /// Detect whether the Windows build is running as an MSIX / Microsoft Store package.
+  Future<bool> isWindowsMsixPackage() async {
+    if (!Platform.isWindows) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('isMsixPackage');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> flashWindowsTaskbar() async {
+    if (!Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod('flashWindow');
+    } catch (_) {}
+  }
+
+  Future<void> requestNotificationPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('requestNotificationPermission');
+    } catch (_) {}
+  }
+
   Future<void> showNotification(String title, String body) async {
+    if (Platform.isAndroid) {
+      try {
+        await _channel.invokeMethod('showNotification', {
+          'title': title,
+          'body': body,
+        });
+      } catch (_) {}
+      return;
+    }
     if (!isDesktop) return;
+    unawaited(flashWindowsTaskbar());
     try {
       final n = LocalNotification(title: title, body: body);
+      n.onClick = () {
+        _onShowWindow?.call();
+      };
       await n.show();
     } catch (_) {}
+  }
+
+  Future<List<String>> getAndroidDeviceAbis() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('getDeviceAbis');
+      return res?.map((e) => e.toString()).toList() ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<String> installAndroidApk(String filePath) async {
+    if (!Platform.isAndroid) return 'unsupported';
+    try {
+      final res = await _channel.invokeMethod<String>('installApk', {'path': filePath});
+      return res ?? 'error';
+    } catch (e) {
+      return 'error:$e';
+    }
   }
 
   Future<void> setKeepAwake(bool enabled) async {

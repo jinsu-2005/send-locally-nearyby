@@ -50,13 +50,40 @@ void FlutterWindow::SetupNativeChannel() {
           "org.localshare.app/native",
           &flutter::StandardMethodCodec::GetInstance());
 
+  HWND hwnd = GetHandle();
   native_channel_->SetMethodCallHandler(
-      [](const flutter::MethodCall<flutter::EncodableValue>& call,
-         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+      [hwnd](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
         if (call.method_name() == "trimMemory") {
           ::SetProcessWorkingSetSize(::GetCurrentProcess(),
                                      static_cast<SIZE_T>(-1),
                                      static_cast<SIZE_T>(-1));
+          result->Success(flutter::EncodableValue(true));
+        } else if (call.method_name() == "isMsixPackage") {
+          using GetPkgFn = LONG(WINAPI*)(UINT32*, PWSTR);
+          bool is_msix = false;
+          HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll");
+          if (k32 != nullptr) {
+            auto fn = reinterpret_cast<GetPkgFn>(
+                ::GetProcAddress(k32, "GetCurrentPackageFullName"));
+            if (fn != nullptr) {
+              UINT32 len = 0;
+              LONG rc = fn(&len, nullptr);
+              // ERROR_INSUFFICIENT_BUFFER (122) or ERROR_SUCCESS (0) => running as MSIX/Store app
+              is_msix = (rc == ERROR_INSUFFICIENT_BUFFER || rc == ERROR_SUCCESS);
+            }
+          }
+          result->Success(flutter::EncodableValue(is_msix));
+        } else if (call.method_name() == "flashWindow") {
+          if (hwnd != nullptr && ::GetForegroundWindow() != hwnd) {
+            FLASHWINFO fwi{};
+            fwi.cbSize = sizeof(FLASHWINFO);
+            fwi.hwnd = hwnd;
+            fwi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+            fwi.uCount = 3;
+            fwi.dwTimeout = 0;
+            ::FlashWindowEx(&fwi);
+          }
           result->Success(flutter::EncodableValue(true));
         } else {
           result->NotImplemented();
