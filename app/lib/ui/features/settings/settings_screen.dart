@@ -27,13 +27,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _togglingHotspot = false;
   bool _showAdvanced = false;
 
-  // Update state
+  // Update & Windows Firewall state
   bool _checkingUpdate = false;
   bool _downloadingUpdate = false;
   double _downloadProgress = 0;
   String? _updateStatus;
   AppUpdateInfo? _updateInfo;
   bool _isMsix = false;
+  bool? _firewallAllowed;
+  bool _applyingFirewall = false;
 
   @override
   void initState() {
@@ -42,7 +44,106 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       PlatformBridge.instance.isWindowsMsixPackage().then((v) {
         if (mounted) setState(() => _isMsix = v);
       });
+      _refreshFirewallStatus();
     }
+  }
+
+  Future<void> _refreshFirewallStatus() async {
+    final ok = await PlatformBridge.instance.checkWindowsFirewallAllowed();
+    if (mounted) setState(() => _firewallAllowed = ok);
+  }
+
+  Future<void> _applyFirewallRules(EngineConfigModel cfg) async {
+    if (_applyingFirewall) return;
+    setState(() => _applyingFirewall = true);
+    try {
+      final msg = await PlatformBridge.instance.ensureWindowsFirewallRules(
+        cfg.appPort,
+        cfg.webSharePort,
+      );
+      final ok = await PlatformBridge.instance.checkWindowsFirewallAllowed();
+      if (mounted) setState(() => _firewallAllowed = ok);
+      ref.read(engineControllerProvider.notifier).notifyToast(
+            msg,
+            kind: ok ? 'success' : 'info',
+          );
+    } finally {
+      if (mounted) setState(() => _applyingFirewall = false);
+    }
+  }
+
+  void _showHotspotHelp() {
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SurfaceCard(
+              radius: 24,
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.border,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      TintedIconBadge(
+                        icon: LucideIcons.radio,
+                        color: p.amber,
+                        size: 36,
+                        iconSize: 18,
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'Offline Hotspot Guide',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Use this when there is no Wi-Fi router nearby. Either device can turn it on:',
+                    style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.35),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '1. Turn on Offline Hotspot on this device.\n'
+                    '2. On the other device, scan the Wi-Fi QR code (or join the Wi-Fi using the 8-digit password).\n'
+                    '3. Open ${BrandConfig.appName} — both devices appear automatically and can send or receive.',
+                    style: TextStyle(fontSize: 13, color: p.text, height: 1.45),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: () => Navigator.of(sheetCtx).pop(),
+                    child: const Text('Got it'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _renameDevice(String currentAlias) async {
@@ -198,7 +299,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final isWide = MediaQuery.of(context).size.width >= 760;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(18, 8, 18, isWide ? 42 : 124),
+      padding: EdgeInsets.fromLTRB(18, 8, 18, isWide ? 42 : 154),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
@@ -233,7 +334,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: LucideIcons.folderTree,
                       iconColor: p.emerald,
                       title: 'Categorize by File Type',
-                      subtitle: 'Sort into Images, Videos, Documents, Apps, etc.',
                       value: cfg.organizeByType,
                       onChanged: (v) => ref
                           .read(engineControllerProvider.notifier)
@@ -254,23 +354,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 iconSize: 16,
                               ),
                               const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Incoming Connections',
-                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                    ),
-                                    Text(
-                                      cfg.receiveMode == 'auto_save'
-                                          ? 'Accepts incoming connections & files automatically'
-                                          : cfg.receiveMode == 'off'
-                                              ? 'Blocks all incoming connection requests'
-                                              : 'Shows an Accept / Decline popup before connecting',
-                                      style: TextStyle(fontSize: 11.5, color: p.muted),
-                                    ),
-                                  ],
+                              const Expanded(
+                                child: Text(
+                                  'Incoming Transfers',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                                 ),
                               ),
                             ],
@@ -278,8 +365,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           const SizedBox(height: 10),
                           PrismSegmentedPill<String>(
                             options: const [
-                              (value: 'ask', label: 'Ask First', icon: null),
-                              (value: 'auto_save', label: 'Auto-Accept', icon: null),
+                              (value: 'auto_save', label: 'Auto', icon: null),
+                              (value: 'ask', label: 'Ask', icon: null),
                               (value: 'off', label: 'Off', icon: null),
                             ],
                             selected: cfg.receiveMode,
@@ -345,7 +432,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: LucideIcons.keyRound,
                       iconColor: p.primary,
                       title: 'Require PIN for Web Share',
-                      subtitle: 'Guests enter a 4-digit PIN (auto-filled when scanning QR)',
                       value: cfg.requirePin,
                       onChanged: (v) => ref
                           .read(engineControllerProvider.notifier)
@@ -355,10 +441,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     _SettingSwitch(
                       icon: LucideIcons.radio,
                       iconColor: p.amber,
-                      title: 'Direct Offline Hotspot',
-                      subtitle: Platform.isWindows
-                          ? 'Creates a private Wi-Fi network — share with zero router or internet'
-                          : 'Share directly phone-to-PC with zero Wi-Fi router or SIM',
+                      title: 'Offline Hotspot',
+                      subtitle: 'Direct Wi-Fi between devices — no router needed',
+                      onHelpTap: _showHotspotHelp,
                       value: st.hotspot?.active ?? false,
                       onChanged: _togglingHotspot ? null : _toggleHotspot,
                     ),
@@ -373,58 +458,75 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: p.amber.withValues(alpha: 0.35)),
                           ),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: QrImageView(
-                                  data: st.hotspot!.wifiQrPayload,
-                                  size: 90,
-                                  backgroundColor: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    StatusDotPill(label: 'Hotspot Active', color: p.amber),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      st.hotspot!.ssid,
-                                      style: AppTheme.mono(size: 13.5, weight: FontWeight.w700),
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
-                                    const SizedBox(height: 4),
-                                    Row(
+                                    child: QrImageView(
+                                      data: st.hotspot!.wifiQrPayload,
+                                      size: 88,
+                                      backgroundColor: Colors.white,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Expanded(
-                                          child: SelectableText(
-                                            st.hotspot!.passphrase,
-                                            style: AppTheme.mono(size: 13, color: p.cyan),
-                                          ),
+                                        StatusDotPill(label: 'Hotspot Active', color: p.amber),
+                                        const SizedBox(height: 7),
+                                        Text(
+                                          st.hotspot!.ssid,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTheme.mono(size: 13, weight: FontWeight.w700),
                                         ),
-                                        IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          iconSize: 15,
-                                          tooltip: 'Copy Password',
-                                          onPressed: () {
-                                            Clipboard.setData(
-                                              ClipboardData(text: st.hotspot!.passphrase),
-                                            );
-                                            ref
-                                                .read(engineControllerProvider.notifier)
-                                                .notifyToast('Copied hotspot password');
-                                          },
-                                          icon: const Icon(LucideIcons.copy),
+                                        const SizedBox(height: 4),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: SelectableText(
+                                                st.hotspot!.formattedPassphrase,
+                                                style: AppTheme.mono(
+                                                  size: 14,
+                                                  weight: FontWeight.w700,
+                                                  color: p.cyan,
+                                                ),
+                                              ),
+                                            ),
+                                            IconButton(
+                                              visualDensity: VisualDensity.compact,
+                                              iconSize: 15,
+                                              tooltip: 'Copy Password',
+                                              onPressed: () {
+                                                Clipboard.setData(
+                                                  ClipboardData(text: st.hotspot!.passphrase),
+                                                );
+                                                ref
+                                                    .read(engineControllerProvider.notifier)
+                                                    .notifyToast('Copied password', kind: 'success');
+                                              },
+                                              icon: const Icon(LucideIcons.copy),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '1. Scan QR or join Wi-Fi on the other device.\n'
+                                '2. Open ${BrandConfig.appName} — devices connect automatically.',
+                                style: TextStyle(fontSize: 11.5, color: p.muted, height: 1.35),
                               ),
                             ],
                           ),
@@ -433,34 +535,73 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ],
                     if (Platform.isWindows) ...[
                       Divider(height: 1, color: p.border.withValues(alpha: 0.6)),
-                      Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final msg = await PlatformBridge.instance.ensureWindowsFirewallRules(
-                              cfg.appPort,
-                              cfg.webSharePort,
-                            );
-                            ref.read(engineControllerProvider.notifier).notifyToast(msg);
-                          },
-                          icon: Icon(LucideIcons.shieldCheck, size: 15, color: p.emerald),
-                          label: const Text('Allow in Windows Firewall'),
+                      InkWell(
+                        onTap: _applyingFirewall ? null : () => _applyFirewallRules(cfg),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                          child: Row(
+                            children: [
+                              TintedIconBadge(
+                                icon: LucideIcons.shieldCheck,
+                                color: _firewallAllowed == true ? p.emerald : p.amber,
+                                size: 34,
+                                iconSize: 16,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Windows Firewall',
+                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                    ),
+                                    Text(
+                                      _firewallAllowed == true
+                                          ? 'Allowed on local network'
+                                          : _firewallAllowed == false
+                                              ? 'Action needed for LAN transfers'
+                                              : 'Checking status...',
+                                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              if (_firewallAllowed == true)
+                                StatusDotPill(label: 'Allowed', color: p.emerald)
+                              else
+                                OutlinedButton(
+                                  onPressed: _applyingFirewall
+                                      ? null
+                                      : () => _applyFirewallRules(cfg),
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                  ),
+                                  child: Text(_applyingFirewall ? 'Allowing...' : 'Allow'),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ] else if (Platform.isLinux) ...[
                       Divider(height: 1, color: p.border.withValues(alpha: 0.6)),
-                      Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            final cmd = PlatformBridge.instance
-                                .linuxFirewallCommand(cfg.appPort, cfg.webSharePort);
-                            Clipboard.setData(ClipboardData(text: cmd));
-                            ref.read(engineControllerProvider.notifier).notifyToast('Copied UFW command');
-                          },
-                          icon: const Icon(LucideIcons.terminal, size: 15),
-                          label: const Text('Copy UFW Firewall Command'),
-                        ),
+                      _SettingTile(
+                        icon: LucideIcons.terminal,
+                        iconColor: p.cyan,
+                        title: 'Linux Firewall (UFW)',
+                        subtitle: 'Copy allow command',
+                        onTap: () {
+                          final cmd = PlatformBridge.instance
+                              .linuxFirewallCommand(cfg.appPort, cfg.webSharePort);
+                          Clipboard.setData(ClipboardData(text: cmd));
+                          ref
+                              .read(engineControllerProvider.notifier)
+                              .notifyToast('Copied UFW command', kind: 'success');
+                        },
                       ),
                     ],
                     Divider(height: 1, color: p.border.withValues(alpha: 0.6)),
@@ -477,19 +618,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               iconSize: 16,
                             ),
                             const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Advanced',
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                  ),
-                                  Text(
-                                    'Encrypted transfers (TLS 1.3) are always on automatically',
-                                    style: TextStyle(fontSize: 11.5, color: p.muted),
-                                  ),
-                                ],
+                            const Expanded(
+                              child: Text(
+                                'Advanced',
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                               ),
                             ),
                             Icon(
@@ -565,8 +697,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                               Text(
                                 _isMsix
-                                    ? 'Updates are delivered via Microsoft Store'
-                                    : 'Current version v${BrandConfig.version} · via GitHub Releases',
+                                    ? 'Microsoft Store'
+                                    : 'v${BrandConfig.version} · GitHub Releases',
                                 style: TextStyle(fontSize: 12, color: p.muted),
                               ),
                             ],
@@ -727,7 +859,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: LucideIcons.bug,
                       iconColor: p.amber,
                       title: 'Report an Issue',
-                      subtitle: 'Share feedback or report a bug on GitHub',
                       onTap: () => _openUrl('https://github.com/${BrandConfig.githubRepo}/issues'),
                     ),
                   ],
@@ -768,7 +899,7 @@ class _SettingTile extends StatelessWidget {
     required this.icon,
     required this.iconColor,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     this.monoSubtitle = false,
     required this.onTap,
   });
@@ -776,7 +907,7 @@ class _SettingTile extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final bool monoSubtitle;
   final VoidCallback onTap;
 
@@ -796,15 +927,17 @@ class _SettingTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: monoSubtitle
-                        ? AppTheme.mono(size: 11.5, color: p.muted)
-                        : TextStyle(fontSize: 12, color: p.muted),
-                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: monoSubtitle
+                          ? AppTheme.mono(size: 11.5, color: p.muted)
+                          : TextStyle(fontSize: 12, color: p.muted),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -822,7 +955,8 @@ class _SettingSwitch extends StatelessWidget {
     required this.icon,
     required this.iconColor,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
+    this.onHelpTap,
     required this.value,
     required this.onChanged,
   });
@@ -830,7 +964,8 @@ class _SettingSwitch extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final String title;
-  final String subtitle;
+  final String? subtitle;
+  final VoidCallback? onHelpTap;
   final bool value;
   final ValueChanged<bool>? onChanged;
 
@@ -847,9 +982,31 @@ class _SettingSwitch extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 1),
-                Text(subtitle, style: TextStyle(fontSize: 11.5, color: p.muted)),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        title,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (onHelpTap != null) ...[
+                      const SizedBox(width: 4),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(99),
+                        onTap: onHelpTap,
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(LucideIcons.circleHelp, size: 15, color: p.muted),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(subtitle!, style: TextStyle(fontSize: 11.5, color: p.muted)),
+                ],
               ],
             ),
           ),
