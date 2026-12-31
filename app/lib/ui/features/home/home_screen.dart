@@ -14,6 +14,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
 import '../../shared/connect_hub_sheet.dart';
+import '../../shared/hotspot_sheet.dart';
 import '../send/apps_picker_sheet.dart';
 import '../session/live_session_sheet.dart';
 
@@ -64,6 +65,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
     if (next != null && next.isNotEmpty) {
       await ref.read(engineControllerProvider.notifier).updateSettings(alias: next);
+    }
+  }
+
+  Future<void> _sendFilesToAllConnected() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      final paths = res?.paths.whereType<String>().toList() ?? const [];
+      if (paths.isNotEmpty) {
+        await ref.read(engineControllerProvider.notifier).sendItemsToAllSessions(paths);
+      }
+    } catch (_) {
+      ref
+          .read(engineControllerProvider.notifier)
+          .notifyToast('Could not pick files', kind: 'error');
     }
   }
 
@@ -261,7 +276,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final cfg = st.config;
     final alias = cfg?.alias ?? 'This Device';
     final receiveMode = cfg?.receiveMode ?? 'auto_save';
-    final isWide = MediaQuery.of(context).size.width >= 760;
+    final size = MediaQuery.of(context).size;
+    final isWide = size.width >= 760 && size.height >= 520;
     final isSpinning = _scanPulseActive || st.refreshingPeers;
 
     Widget body = SingleChildScrollView(
@@ -331,90 +347,109 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         GestureDetector(
                           onTap: () {
                             _triggerScanPulse();
                             ref.read(engineControllerProvider.notifier).refreshDiscovery();
                           },
-                          child: RotatingBrandLogo(size: 46, spinning: isSpinning),
+                          child: RotatingBrandLogo(size: 44, spinning: isSpinning),
                         ),
                         const SizedBox(width: 13),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              InkWell(
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () => _renameDevice(alias),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(vertical: 2),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          alias,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: -0.3,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Icon(LucideIcons.pencil, size: 13, color: p.muted),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
+                              Row(
                                 children: [
-                                  StatusDotPill(
-                                    label: st.hasLanConnection ? 'Ready' : 'Offline',
-                                    color: st.hasLanConnection ? p.emerald : p.amber,
-                                  ),
-                                  if (st.hasLanConnection)
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(999),
-                                      onTap: () {
-                                        Clipboard.setData(ClipboardData(text: st.primaryIp));
-                                        HapticFeedback.lightImpact();
-                                        ref
-                                            .read(engineControllerProvider.notifier)
-                                            .notifyToast('Copied ${st.primaryIp}', kind: 'success');
-                                      },
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: p.surfaceAlt.withValues(alpha: 0.8),
-                                          borderRadius: BorderRadius.circular(999),
-                                          border: Border.all(color: p.border),
-                                        ),
+                                  Expanded(
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: () => _renameDevice(alias),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 2),
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Text(
-                                              st.primaryIp,
-                                              style: AppTheme.mono(size: 12, color: p.text),
+                                            Flexible(
+                                              child: Text(
+                                                alias,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 17.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  letterSpacing: -0.3,
+                                                ),
+                                              ),
                                             ),
-                                            const SizedBox(width: 5),
-                                            Icon(LucideIcons.copy, size: 12, color: p.cyan),
+                                            const SizedBox(width: 6),
+                                            Icon(LucideIcons.pencil, size: 13, color: p.muted),
                                           ],
                                         ),
                                       ),
                                     ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(999),
+                                    onTap: (st.hotspot?.active == true || !st.hasLanConnection)
+                                        ? () => openHotspotQuickSheet(context)
+                                        : null,
+                                    child: StatusDotPill(
+                                      label: st.hotspot?.active == true
+                                          ? 'Hotspot'
+                                          : st.hasLanConnection
+                                              ? 'Ready'
+                                              : 'Offline',
+                                      color: st.hotspot?.active == true
+                                          ? p.amber
+                                          : st.hasLanConnection
+                                              ? p.emerald
+                                              : p.amber,
+                                    ),
+                                  ),
                                 ],
                               ),
+                              const SizedBox(height: 3),
+                              if (st.hasLanConnection)
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    Clipboard.setData(ClipboardData(text: st.primaryIp));
+                                    HapticFeedback.lightImpact();
+                                    ref
+                                        .read(engineControllerProvider.notifier)
+                                        .notifyToast('Copied ${st.primaryIp}', kind: 'success');
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          st.primaryIp,
+                                          style: AppTheme.mono(size: 12.5, color: p.muted),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Icon(LucideIcons.copy, size: 12, color: p.cyan),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => openHotspotQuickSheet(context),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: Text(
+                                      'Connect Wi-Fi or tap for Offline Hotspot',
+                                      style: TextStyle(fontSize: 12, color: p.muted),
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -489,7 +524,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           fingerprint: fp,
                         ),
                       ),
-                      icon: Icon(LucideIcons.qrCode, size: 17, color: p.cyan),
+                      icon: Icon(LucideIcons.arrowDownToLine, size: 17, color: p.emerald),
                       label: const Text(
                         'Receive',
                         style: TextStyle(fontWeight: FontWeight.w700),
@@ -518,6 +553,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       '${st.appSessions.length}',
                       style: AppTheme.mono(size: 11.5, color: p.emerald),
                     ),
+                    const Spacer(),
+                    if (st.appSessions.length >= 2)
+                      TextButton.icon(
+                        onPressed: _sendFilesToAllConnected,
+                        icon: Icon(LucideIcons.sendHorizontal, size: 13, color: p.cyan),
+                        label: Text(
+                          'Send to All',
+                          style: TextStyle(
+                            color: p.cyan,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),
