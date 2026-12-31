@@ -319,7 +319,7 @@ class MainActivity : FlutterActivity() {
             val notif = builder
                 .setContentTitle(title)
                 .setContentText(body)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_localshare)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()

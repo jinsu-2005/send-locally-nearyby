@@ -183,7 +183,7 @@ class TransferForegroundService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_localshare)
             .setOngoing(true)
             .setContentIntent(pi)
             .build()
