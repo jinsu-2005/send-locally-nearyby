@@ -112,7 +112,14 @@ pub fn build_router(ctx: ServerContext) -> Router {
             "/api/v1/sessions/{sid}/messages",
             post(handle_session_message),
         )
-        .route("/api/v1/sessions/{sid}", delete(handle_session_disconnect))
+        .route(
+            "/api/v1/sessions/{sid}",
+            delete(handle_session_disconnect),
+        )
+        .route(
+            "/api/v1/sessions/{sid}/leave",
+            post(handle_session_leave),
+        )
         .with_state(ctx);
 
     if is_web {
@@ -541,10 +548,11 @@ async fn handle_session_events(
     let host_alias = ctx.config.read().unwrap().alias.clone();
     let mode = ctx.config.read().unwrap().web_share_mode;
     let sid_clone = sid.clone();
+    let ctx_cleanup = ctx.clone();
 
     tokio::spawn(async move {
         let ready = SessionSseEvent::SessionReady {
-            session_id: sid_clone,
+            session_id: sid_clone.clone(),
             host_alias,
             mode,
         };
@@ -552,7 +560,7 @@ async fn handle_session_events(
             let _ = tx.send(Ok(Event::default().data(json))).await;
         }
 
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
         loop {
             tokio::select! {
                 _ = tx.closed() => break,
@@ -581,6 +589,26 @@ async fn handle_session_events(
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
+            }
+        }
+
+        // Release our broadcast receiver so receiver_count() drops immediately.
+        drop(rx);
+
+        // If this was a Web Share browser tab and it doesn't reconnect within 4 seconds,
+        // automatically prune the session so ghost browsers never linger on the host!
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        if let Some((true, 0)) = ctx_cleanup.sessions.web_sse_receiver_count(&sid_clone) {
+            if ctx_cleanup
+                .sessions
+                .close_session(&sid_clone, "Browser disconnected")
+                .is_some()
+            {
+                let _ = ctx_cleanup.events_tx.send(EngineEvent::SessionClosed {
+                    session_id: sid_clone,
+                    reason: "Browser disconnected".to_string(),
+                });
+                ctx_cleanup.emit_web_share_changed();
             }
         }
     });
@@ -1292,9 +1320,9 @@ async fn handle_session_message(
         return json_err(StatusCode::BAD_REQUEST, "Empty message");
     }
 
-    let Some((peer_alias, peer_os)) = ctx
+    let Some((peer_alias, peer_os, is_web_client)) = ctx
         .sessions
-        .with_session(&sid, |s| (s.peer_alias.clone(), s.peer_os))
+        .with_session(&sid, |s| (s.peer_alias.clone(), s.peer_os, s.is_web_client))
     else {
         return json_err(StatusCode::NOT_FOUND, "Session not found");
     };
@@ -1312,6 +1340,9 @@ async fn handle_session_message(
     ctx.sessions.with_session_mut(&sid, |s| {
         s.messages.push(msg.clone());
     });
+    if is_web_client {
+        ctx.sessions.push_web_guest_message(&sid, msg.clone());
+    }
 
     let hist = HistoryItem {
         id: msg.message_id.clone(),
@@ -1333,6 +1364,9 @@ async fn handle_session_message(
     let _ = ctx
         .events_tx
         .send(EngineEvent::TextReceived { message: msg.clone() });
+    if is_web_client {
+        ctx.emit_web_share_changed();
+    }
     let _ = ctx.events_tx.send(EngineEvent::HistoryChanged);
 
     (StatusCode::OK, Json(msg)).into_response()
@@ -1341,9 +1375,10 @@ async fn handle_session_message(
 async fn handle_session_disconnect(
     State(ctx): State<ServerContext>,
     AxumPath(sid): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = extract_token(&headers, None) else {
+    let Some(token) = extract_token(&headers, q.token.as_deref()) else {
         return json_err(StatusCode::UNAUTHORIZED, "Missing session token");
     };
     if !ctx.sessions.validate_token(&sid, &token) {
@@ -1357,6 +1392,16 @@ async fn handle_session_disconnect(
     });
     ctx.emit_web_share_changed();
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// POST-friendly disconnect endpoint used by browser `navigator.sendBeacon()` on tab close.
+async fn handle_session_leave(
+    State(ctx): State<ServerContext>,
+    AxumPath(sid): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Response {
+    handle_session_disconnect(State(ctx), AxumPath(sid), Query(q), headers).await
 }
 
 fn parse_range_start(header_val: &str) -> Option<u64> {
