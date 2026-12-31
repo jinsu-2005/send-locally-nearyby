@@ -15,6 +15,7 @@ import '../../../core/state/engine_controller.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
+import '../../shared/hotspot_sheet.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -296,7 +297,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return const Center(child: CircularProgressIndicator());
     }
 
-    final isWide = MediaQuery.of(context).size.width >= 760;
+    final size = MediaQuery.of(context).size;
+    final isWide = size.width >= 760 && size.height >= 520;
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(18, 8, 18, isWide ? 42 : 154),
@@ -354,10 +356,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 iconSize: 16,
                               ),
                               const SizedBox(width: 12),
-                              const Expanded(
-                                child: Text(
-                                  'Incoming Transfers',
-                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Incoming Transfers',
+                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      cfg.receiveMode == 'auto_save'
+                                          ? 'Saves incoming files automatically'
+                                          : cfg.receiveMode == 'off'
+                                              ? 'Blocks incoming connections'
+                                              : 'Asks before accepting each device',
+                                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -523,12 +539,73 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 ],
                               ),
                               const SizedBox(height: 10),
+                              if (Platform.isAndroid && st.hotspot!.disablesWifi) ...[
+                                Text(
+                                  'Wi-Fi is paused on this phone while Offline Hotspot is active.',
+                                  style: TextStyle(fontSize: 11.5, color: p.amber, height: 1.35),
+                                ),
+                                const SizedBox(height: 6),
+                              ],
                               Text(
                                 '1. Scan QR or join Wi-Fi on the other device.\n'
                                 '2. Open ${BrandConfig.appName} — devices connect automatically.',
                                 style: TextStyle(fontSize: 11.5, color: p.muted, height: 1.35),
                               ),
+                              if (Platform.isWindows || Platform.isLinux) ...[
+                                const SizedBox(height: 10),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                    ),
+                                    onPressed: () => openHotspotEditSheet(context, ref),
+                                    icon: const Icon(LucideIcons.pencil, size: 14),
+                                    label: const Text('Edit Name & Password'),
+                                  ),
+                                ),
+                              ] else if (Platform.isAndroid) ...[
+                                const SizedBox(height: 10),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                    ),
+                                    onPressed: () =>
+                                        PlatformBridge.instance.openAndroidHotspotSettings(),
+                                    icon: const Icon(LucideIcons.settings, size: 14),
+                                    label: const Text('Use Phone Hotspot'),
+                                  ),
+                                ),
+                              ],
                             ],
+                          ),
+                        ),
+                      ),
+                    ] else if (Platform.isWindows || Platform.isLinux) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(60, 0, 14, 12),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => openHotspotEditSheet(context, ref),
+                            icon: Icon(LucideIcons.pencil, size: 13, color: p.cyan),
+                            label: Text(
+                              'Customize Hotspot Name & Password',
+                              style: TextStyle(fontSize: 12, color: p.cyan),
+                            ),
                           ),
                         ),
                       ),

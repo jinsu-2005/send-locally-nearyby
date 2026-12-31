@@ -67,7 +67,8 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     final p = context.palette;
     final st = ref.watch(engineControllerProvider);
     final activeTransfers = st.activeTransfers.values.toList();
-    final isWide = MediaQuery.of(context).size.width >= 760;
+    final size = MediaQuery.of(context).size;
+    final isWide = size.width >= 760 && size.height >= 520;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(18, 10, 18, isWide ? 18 : 0),
