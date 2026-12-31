@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -15,6 +16,7 @@ import '../../core/state/engine_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../platform/platform_bridge.dart';
 import 'common_widgets.dart';
+import 'hotspot_sheet.dart';
 
 typedef PeerConnectCallback = void Function(String ip, int port, String? pinnedFingerprint);
 
@@ -146,7 +148,30 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
 
-    // 1. LocalShare JSON pairing payload
+    // 1. Standard Wi-Fi Hotspot QR (`WIFI:T:WPA;S:<ssid>;P:<pass>;;`)
+    if (trimmed.toUpperCase().startsWith('WIFI:')) {
+      final ssidMatch = RegExp(r'S:([^;]*)').firstMatch(trimmed);
+      final passMatch = RegExp(r'P:([^;]*)').firstMatch(trimmed);
+      final ssid = ssidMatch?.group(1)?.trim() ?? '';
+      final pass = passMatch?.group(1)?.trim() ?? '';
+      if (ssid.isNotEmpty) {
+        _handledScan = true;
+        HapticFeedback.mediumImpact();
+        if (pass.isNotEmpty) {
+          Clipboard.setData(ClipboardData(text: pass));
+        }
+        _closeSheet();
+        ref.read(engineControllerProvider.notifier).notifyToast(
+              pass.isNotEmpty
+                  ? 'Join Wi-Fi "$ssid" — password copied!'
+                  : 'Join Wi-Fi "$ssid" in your device Wi-Fi settings',
+              kind: 'success',
+            );
+        return;
+      }
+    }
+
+    // 2. LocalShare JSON pairing payload
     try {
       final decoded = jsonDecode(trimmed);
       if (decoded is Map<String, dynamic>) {
@@ -379,6 +404,146 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
   }
 
   Widget _buildMyQrTab(AppPalette p, AppEngineState st, String alias, String qrData) {
+    // When Offline Hotspot is active, show ONLY the single Wi-Fi Join QR (never two stacked QRs!)
+    if (st.hotspot?.active == true) {
+      final hs = st.hotspot!;
+      final canCustomize = Platform.isWindows || Platform.isLinux;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: p.amber.withValues(alpha: 0.24),
+                  blurRadius: 22,
+                  spreadRadius: -4,
+                ),
+              ],
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                QrImageView(
+                  data: hs.wifiQrPayload,
+                  size: 196,
+                  backgroundColor: Colors.white,
+                  errorCorrectionLevel: QrErrorCorrectLevel.H,
+                ),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: const BrandLogoMark(size: 30),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          StatusDotPill(label: 'Offline Hotspot Active', color: p.amber),
+          const SizedBox(height: 8),
+          SelectableText(
+            hs.ssid,
+            style: AppTheme.mono(size: 14, weight: FontWeight.w700, color: p.text),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: p.surfaceAlt,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.cyan.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Password: ',
+                  style: TextStyle(fontSize: 12, color: p.muted, fontWeight: FontWeight.w600),
+                ),
+                SelectableText(
+                  hs.formattedPassphrase,
+                  style: AppTheme.mono(size: 14.5, weight: FontWeight.w800, color: p.cyan),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: hs.passphrase));
+                    HapticFeedback.lightImpact();
+                    ref
+                        .read(engineControllerProvider.notifier)
+                        .notifyToast('Copied password', kind: 'success');
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(LucideIcons.copy, size: 14, color: p.cyan),
+                  ),
+                ),
+                if (canCustomize) ...[
+                  const SizedBox(width: 2),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => openHotspotEditSheet(context, ref),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(LucideIcons.pencil, size: 14, color: p.muted),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '1. Scan this QR or join this Wi-Fi on the other device.\n'
+            '2. Open ${BrandConfig.appName} — devices connect automatically.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: p.muted, height: 1.4),
+          ),
+        ],
+      );
+    }
+
+    // When completely offline (no Wi-Fi and no Hotspot), NEVER show a broken 127.0.0.1 QR!
+    if (!st.hasLanConnection) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        decoration: BoxDecoration(
+          color: p.surfaceAlt.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: p.border),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TintedIconBadge(
+              icon: LucideIcons.wifiOff,
+              color: p.amber,
+              size: 52,
+              iconSize: 22,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'No Wi-Fi Connected',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Connect both devices to the same Wi-Fi, or turn on Offline Hotspot below.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.35),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -400,7 +565,7 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
             children: [
               QrImageView(
                 data: qrData,
-                size: 200,
+                size: 198,
                 backgroundColor: Colors.white,
                 errorCorrectionLevel: QrErrorCorrectLevel.H,
                 eyeStyle: const QrEyeStyle(
@@ -418,7 +583,7 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(11),
                 ),
-                child: const BrandLogoMark(size: 32),
+                child: const BrandLogoMark(size: 30),
               ),
             ],
           ),
@@ -456,17 +621,15 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  st.hasLanConnection ? 'IP: ${st.primaryIp}' : 'Not on Wi-Fi / Hotspot',
+                  'IP: ${st.primaryIp}',
                   style: AppTheme.mono(size: 13.5, weight: FontWeight.w600, color: p.text),
                 ),
-                if (st.hasLanConnection) ...[
-                  const SizedBox(width: 8),
-                  Icon(
-                    _copiedIp ? LucideIcons.check : LucideIcons.copy,
-                    size: 14,
-                    color: _copiedIp ? p.emerald : p.cyan,
-                  ),
-                ],
+                const SizedBox(width: 8),
+                Icon(
+                  _copiedIp ? LucideIcons.check : LucideIcons.copy,
+                  size: 14,
+                  color: _copiedIp ? p.emerald : p.cyan,
+                ),
               ],
             ),
           ),
@@ -694,7 +857,7 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
   Widget _buildHotspotHelper(AppPalette p, AppEngineState st) {
     final active = st.hotspot?.active == true;
     return Container(
-      padding: const EdgeInsets.all(13),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       decoration: BoxDecoration(
         color: active
             ? p.amber.withValues(alpha: p.isDark ? 0.13 : 0.08)
@@ -704,101 +867,46 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
           color: active ? p.amber.withValues(alpha: 0.45) : p.border.withValues(alpha: 0.7),
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            children: [
-              TintedIconBadge(
-                icon: LucideIcons.radio,
-                color: p.amber,
-                size: 34,
-                iconSize: 16,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Offline Hotspot',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-                    ),
-                    Text(
-                      'Direct Wi-Fi between devices — no router needed',
-                      style: TextStyle(fontSize: 11.5, color: p.muted),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              Switch(
-                value: active,
-                onChanged: _togglingHotspot ? null : _toggleHotspot,
-              ),
-            ],
+          TintedIconBadge(
+            icon: LucideIcons.radio,
+            color: p.amber,
+            size: 34,
+            iconSize: 16,
           ),
-          if (active) ...[
-            const SizedBox(height: 10),
-            Row(
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: QrImageView(
-                    data: st.hotspot!.wifiQrPayload,
-                    size: 76,
-                    backgroundColor: Colors.white,
-                  ),
+                const Text(
+                  'Offline Hotspot',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        st.hotspot!.ssid,
-                        style: AppTheme.mono(size: 13, weight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 3),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SelectableText(
-                              st.hotspot!.formattedPassphrase,
-                              style: AppTheme.mono(size: 13, weight: FontWeight.w700, color: p.cyan),
-                            ),
-                          ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 15,
-                            tooltip: 'Copy Password',
-                            onPressed: () {
-                              Clipboard.setData(
-                                ClipboardData(text: st.hotspot!.passphrase),
-                              );
-                              ref
-                                  .read(engineControllerProvider.notifier)
-                                  .notifyToast('Copied hotspot password', kind: 'success');
-                            },
-                            icon: const Icon(LucideIcons.copy),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                Text(
+                  active
+                      ? (Platform.isAndroid && st.hotspot?.disablesWifi == true
+                          ? 'Active · Wi-Fi paused while on'
+                          : 'Active · ${st.hotspot!.ssid}')
+                      : 'Direct Wi-Fi between devices — no router needed',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: p.muted),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(
-              '1. Scan this QR (or join Wi-Fi) on the other device.\n2. Open ${BrandConfig.appName} — devices connect automatically.',
-              style: TextStyle(fontSize: 11.5, color: p.muted),
-            ),
-          ],
+          ),
+          const SizedBox(width: 6),
+          Switch(
+            value: active,
+            onChanged: _togglingHotspot
+                ? null
+                : (v) async {
+                    await _toggleHotspot(v);
+                    if (v && mounted) setState(() => _tab = 'my_qr');
+                  },
+          ),
         ],
       ),
     );
