@@ -195,8 +195,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final isWide = MediaQuery.of(context).size.width >= 760;
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 8, 18, 42),
+      padding: EdgeInsets.fromLTRB(18, 8, 18, isWide ? 42 : 124),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
