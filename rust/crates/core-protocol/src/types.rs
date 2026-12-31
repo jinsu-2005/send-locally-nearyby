@@ -277,6 +277,10 @@ pub enum SessionSseEvent {
         size_bytes: u64,
         direction: TransferDirection,
     },
+    TransferCancelled {
+        session_id: String,
+        file_id: String,
+    },
     TextReceived {
         message: TextMessageItem,
     },
