@@ -5,8 +5,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use core_protocol::types::{
-    DeviceOs, DiscoveredPeer, FileCategory, FileOfferItem, SessionApprovalState, SessionSseEvent,
-    TextMessageItem, TransferProgressEvent, WebShareMode,
+    DeviceOs, DiscoveredPeer, FileCategory, FileOfferItem, NetworkAdapterInfo,
+    SessionApprovalState, SessionSseEvent, TextMessageItem, TransferProgressEvent, WebShareMode,
 };
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,7 @@ pub struct WebShareStateSnapshot {
     pub mode: WebShareMode,
     pub connected_clients: Vec<ActiveSessionSnapshot>,
     pub shared_files: Vec<FileOfferItem>,
+    pub messages: Vec<TextMessageItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +51,11 @@ pub struct WebShareStateSnapshot {
 pub enum EngineEvent {
     PeersChanged {
         peers: Vec<DiscoveredPeer>,
+    },
+    NetworkChanged {
+        primary_ip: String,
+        adapters: Vec<NetworkAdapterInfo>,
+        qr_pairing: String,
     },
     IncomingSessionRequest {
         session_id: String,
@@ -347,7 +353,15 @@ impl SessionRegistry {
         }
     }
 
-    pub fn add_web_shared_files(&self, files: Vec<OfferedLocalFile>) {
+    pub fn web_sse_receiver_count(&self, session_id: &str) -> Option<(bool, usize)> {
+        self.sessions
+            .read()
+            .unwrap()
+            .get(session_id)
+            .map(|s| (s.is_web_client, s.sse_tx.receiver_count()))
+    }
+
+    pub fn add_web_shared_files(&self, files: Vec<OfferedLocalFile>, host_alias: &str) {
         {
             let mut global = self.web_shared_files.write().unwrap();
             for f in &files {
@@ -362,7 +376,7 @@ impl SessionRegistry {
                     .insert(f.meta.file_id.clone(), f.clone());
                 let _ = sess.sse_tx.send(SessionSseEvent::ItemOffered {
                     session_id: sess.session_id.clone(),
-                    sender_alias: "Host".to_string(),
+                    sender_alias: host_alias.to_string(),
                     item: f.meta.clone(),
                     download_url: format!(
                         "/api/v1/sessions/{}/files/{}",
@@ -378,11 +392,19 @@ impl SessionRegistry {
         let mut map = self.sessions.write().unwrap();
         for sess in map.values_mut().filter(|s| s.is_web_client) {
             sess.offered_files.remove(file_id);
+            let _ = sess.sse_tx.send(SessionSseEvent::ItemRemoved {
+                session_id: sess.session_id.clone(),
+                file_id: file_id.to_string(),
+            });
         }
     }
 
     pub fn clear_web_shared_files(&self) {
         self.web_shared_files.write().unwrap().clear();
+    }
+
+    pub fn clear_web_messages(&self) {
+        self.web_messages.write().unwrap().clear();
     }
 
     pub fn list_web_shared_files(&self) -> Vec<OfferedLocalFile> {
@@ -398,6 +420,20 @@ impl SessionRegistry {
         self.web_messages.write().unwrap().push(msg.clone());
         let mut map = self.sessions.write().unwrap();
         for sess in map.values_mut().filter(|s| s.is_web_client) {
+            sess.messages.push(msg.clone());
+            let _ = sess
+                .sse_tx
+                .send(SessionSseEvent::TextReceived { message: msg.clone() });
+        }
+    }
+
+    pub fn push_web_guest_message(&self, from_session_id: &str, msg: TextMessageItem) {
+        self.web_messages.write().unwrap().push(msg.clone());
+        let mut map = self.sessions.write().unwrap();
+        for sess in map
+            .values_mut()
+            .filter(|s| s.is_web_client && s.session_id != from_session_id)
+        {
             sess.messages.push(msg.clone());
             let _ = sess
                 .sse_tx

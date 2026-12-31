@@ -43,7 +43,7 @@ pub struct DiagnosticsReport {
 
 struct WebShareHandle {
     cancel: CancellationToken,
-    bind_ip: String,
+    pinned_bind_ip: Option<String>,
     port: u16,
     use_https: bool,
 }
@@ -81,6 +81,19 @@ impl LocalShareEngine {
                 }
                 if loaded.web_share_port == 53318 {
                     loaded.web_share_port = DEFAULT_WEB_SHARE_PORT;
+                    migrated = true;
+                }
+                // Always keep best-practice defaults: TLS 1.3 on for App<->App, Two-Way Web Share, clean local HTTP
+                if !loaded.tls_enabled {
+                    loaded.tls_enabled = true;
+                    migrated = true;
+                }
+                if loaded.web_share_https {
+                    loaded.web_share_https = false;
+                    migrated = true;
+                }
+                if loaded.web_share_mode != WebShareMode::TwoWay {
+                    loaded.web_share_mode = WebShareMode::TwoWay;
                     migrated = true;
                 }
                 if migrated {
@@ -184,7 +197,7 @@ impl LocalShareEngine {
             spawn_listener_with_fallback(bind_addr.ip(), cfg.app_port, router, tls_cfg, cancel.clone())
                 .await?;
         *self.app_bound_port.write().unwrap() = local_addr.port();
-        *self.app_server_cancel.write().unwrap() = Some(cancel);
+        *self.app_server_cancel.write().unwrap() = Some(cancel.clone());
 
         if enable_discovery {
             let eng = Arc::clone(self);
@@ -197,6 +210,50 @@ impl LocalShareEngine {
                 }),
             );
         }
+
+        // Background LAN/Hotspot network watcher: automatically updates IP, QR codes,
+        // Web Share URL, and discovery whenever the user switches Wi-Fi or turns on a hotspot!
+        let watcher_eng = Arc::downgrade(self);
+        let watcher_cancel = cancel;
+        tokio::spawn(async move {
+            let mut last_sig = String::new();
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = watcher_cancel.cancelled() => break,
+                    _ = tick.tick() => {
+                        let Some(eng) = watcher_eng.upgrade() else { break };
+                        let adapters = list_ranked_adapters();
+                        let selected = eng.config.read().unwrap().selected_bind_ip.clone();
+                        let primary = primary_lan_ip(selected.as_deref());
+                        let mut sig = primary.clone();
+                        for a in &adapters {
+                            sig.push('|');
+                            sig.push_str(&a.ip);
+                        }
+                        if last_sig.is_empty() {
+                            last_sig = sig;
+                            continue;
+                        }
+                        if sig != last_sig {
+                            last_sig = sig;
+                            let qr_pairing = eng.qr_pairing_json();
+                            let _ = eng.events_tx.send(EngineEvent::NetworkChanged {
+                                primary_ip: primary,
+                                adapters,
+                                qr_pairing,
+                            });
+                            if eng.web_share.read().unwrap().is_some() {
+                                let snap = eng.web_share_snapshot();
+                                let _ = eng.events_tx.send(EngineEvent::WebShareChanged { state: snap });
+                            }
+                            eng.discovery.trigger_refresh();
+                        }
+                    }
+                }
+            }
+        });
 
         Ok(local_addr.port())
     }
@@ -214,14 +271,15 @@ impl LocalShareEngine {
     pub fn web_share_snapshot(&self) -> WebShareStateSnapshot {
         let cfg = self.config.read().unwrap().clone();
         let active = self.web_share.read().unwrap();
+        let live_ip = primary_lan_ip(cfg.selected_bind_ip.as_deref());
         let (running, bind_ip, port, use_https) = match active.as_ref() {
-            Some(h) => (true, h.bind_ip.clone(), h.port, h.use_https),
-            None => (
-                false,
-                primary_lan_ip(cfg.selected_bind_ip.as_deref()),
-                cfg.web_share_port,
-                cfg.web_share_https,
+            Some(h) => (
+                true,
+                h.pinned_bind_ip.clone().unwrap_or(live_ip),
+                h.port,
+                h.use_https,
             ),
+            None => (false, live_ip, cfg.web_share_port, cfg.web_share_https),
         };
         let scheme = if use_https { "https" } else { "http" };
         let url = format!("{scheme}://{bind_ip}:{port}");
@@ -242,6 +300,7 @@ impl LocalShareEngine {
                 .into_iter()
                 .map(|f| f.meta)
                 .collect(),
+            messages: self.sessions.list_web_messages(),
         }
     }
 
@@ -255,15 +314,14 @@ impl LocalShareEngine {
         self.stop_web_share_internal(false);
 
         let cfg = self.config.read().unwrap().clone();
-        let display_ip = bind_ip_override
+        let pinned_ip = bind_ip_override
             .clone()
-            .or(cfg.selected_bind_ip.clone())
-            .unwrap_or_else(|| primary_lan_ip(None));
+            .filter(|s| !s.trim().is_empty() && s != "0.0.0.0");
         let port = port_override.unwrap_or(cfg.web_share_port);
 
-        let bind_ip_addr = match bind_ip_override.as_deref() {
-            Some(ip_s) if !ip_s.is_empty() && ip_s != "0.0.0.0" => ip_s.parse::<IpAddr>()?,
-            _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        let bind_ip_addr = match pinned_ip.as_deref() {
+            Some(ip_s) => ip_s.parse::<IpAddr>()?,
+            None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         };
 
         let cancel = CancellationToken::new();
@@ -295,7 +353,7 @@ impl LocalShareEngine {
                 .await?;
         *self.web_share.write().unwrap() = Some(WebShareHandle {
             cancel,
-            bind_ip: display_ip,
+            pinned_bind_ip: pinned_ip,
             port: local_addr.port(),
             use_https: cfg.web_share_https,
         });
@@ -316,6 +374,9 @@ impl LocalShareEngine {
             handle.cancel.cancel();
         }
         self.sessions.close_all_web_sessions("Web Share stopped");
+        if emit_event {
+            self.sessions.clear_web_messages();
+        }
         let snap = self.web_share_snapshot();
         if emit_event {
             let _ = self
@@ -363,7 +424,8 @@ impl LocalShareEngine {
 
     pub fn share_paths_on_web(&self, paths: Vec<PathBuf>) -> Result<WebShareStateSnapshot> {
         let offered = build_offered_files_from_paths(&paths)?;
-        self.sessions.add_web_shared_files(offered);
+        let alias = self.config.read().unwrap().alias.clone();
+        self.sessions.add_web_shared_files(offered, &alias);
         let snap = self.web_share_snapshot();
         let _ = self
             .events_tx
@@ -396,6 +458,10 @@ impl LocalShareEngine {
             created_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         self.sessions.push_web_host_message(msg.clone());
+        let snap = self.web_share_snapshot();
+        let _ = self
+            .events_tx
+            .send(EngineEvent::WebShareChanged { state: snap });
         Ok(msg)
     }
 
@@ -832,6 +898,7 @@ fn empty_web_share_snapshot() -> WebShareStateSnapshot {
         mode: WebShareMode::TwoWay,
         connected_clients: Vec::new(),
         shared_files: Vec::new(),
+        messages: Vec::new(),
     }
 }
 
