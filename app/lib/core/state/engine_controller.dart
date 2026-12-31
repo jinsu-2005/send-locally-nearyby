@@ -38,6 +38,7 @@ class AppEngineState {
     this.windowVisible = true,
     this.refreshingPeers = false,
     this.toastMessage,
+    this.toastKind = 'info',
   });
 
   final bool initialized;
@@ -65,6 +66,7 @@ class AppEngineState {
   final bool windowVisible;
   final bool refreshingPeers;
   final String? toastMessage;
+  final String toastKind; // 'info' | 'success' | 'error'
 
   bool get hasLanConnection =>
       primaryIp.isNotEmpty && primaryIp != '127.0.0.1' && primaryIp != '0.0.0.0';
@@ -107,6 +109,7 @@ class AppEngineState {
     bool? windowVisible,
     bool? refreshingPeers,
     String? toastMessage,
+    String? toastKind,
     bool clearToast = false,
   }) {
     return AppEngineState(
@@ -137,6 +140,7 @@ class AppEngineState {
       windowVisible: windowVisible ?? this.windowVisible,
       refreshingPeers: refreshingPeers ?? this.refreshingPeers,
       toastMessage: clearToast ? null : (toastMessage ?? this.toastMessage),
+      toastKind: clearToast ? 'info' : (toastKind ?? this.toastKind),
     );
   }
 }
@@ -158,12 +162,43 @@ class EngineController extends StateNotifier<AppEngineState> {
   String _fgsLastSubtitle = '';
 
   String _cleanErr(Object e) {
-    final s = e.toString();
-    return s
+    final raw = e
+        .toString()
         .replaceFirst('AnyhowException(', '')
         .replaceFirst('Exception: ', '')
         .replaceAll(RegExp(r'\)$'), '')
         .trim();
+    final low = raw.toLowerCase();
+    if (low.contains('os error 103') ||
+        low.contains('os error 10053') ||
+        low.contains('os error 10054') ||
+        low.contains('connection abort') ||
+        low.contains('connection reset')) {
+      return 'Connection dropped — check Wi-Fi and try again';
+    }
+    if (low.contains('timed out') ||
+        low.contains('os error 110') ||
+        low.contains('os error 10060')) {
+      return 'Could not reach device — check both are on the same Wi-Fi or hotspot';
+    }
+    if (low.contains('refused') ||
+        low.contains('os error 111') ||
+        low.contains('os error 10061')) {
+      return 'Open ${BrandConfig.appName} on the other device first';
+    }
+    if (low.contains('no route') ||
+        low.contains('unreachable') ||
+        low.contains('network is down')) {
+      return 'Device unreachable — your Wi-Fi may block local sharing (try Offline Hotspot)';
+    }
+    if (low.contains('receiver is set to off')) {
+      return 'Other device has receiving turned Off';
+    }
+    if (low.contains('declined') || low.contains('rejected')) {
+      return 'Connection was declined';
+    }
+    final firstLine = raw.split('\n').first.trim();
+    return firstLine.isEmpty ? 'Something went wrong' : firstLine;
   }
 
   void setWindowVisible(bool visible) {
@@ -574,7 +609,7 @@ class EngineController extends StateNotifier<AppEngineState> {
       }
       return sess;
     } catch (e) {
-      notifyToast('Connection failed: ${_cleanErr(e)}');
+      notifyToast(_cleanErr(e), kind: 'error');
       return null;
     }
   }
@@ -924,22 +959,24 @@ class EngineController extends StateNotifier<AppEngineState> {
         await refreshStatus();
         return;
       }
-      final info = await PlatformBridge.instance.startLocalHotspot();
+      final info = await PlatformBridge.instance.startLocalHotspot(
+        deviceAlias: state.config?.alias,
+      );
       state = state.copyWith(hotspot: info);
       if (info.active) {
-        notifyToast('Direct Hotspot live: ${info.ssid}');
+        notifyToast('Offline Hotspot ready: ${info.ssid}', kind: 'success');
         await Future<void>.delayed(const Duration(milliseconds: 500));
         await refreshStatus();
       } else if (info.note != null) {
-        notifyToast(info.note!);
+        notifyToast(info.note!, kind: 'error');
       }
     } catch (e) {
-      notifyToast('Hotspot error: ${_cleanErr(e)}');
+      notifyToast('Hotspot error: ${_cleanErr(e)}', kind: 'error');
     }
   }
 
-  void notifyToast(String msg) {
-    state = state.copyWith(toastMessage: msg);
+  void notifyToast(String msg, {String kind = 'info'}) {
+    state = state.copyWith(toastMessage: msg, toastKind: kind);
   }
 
   void clearToast() {

@@ -28,6 +28,14 @@ class NativeHotspotInfo {
   final String? note;
 
   String get wifiQrPayload => 'WIFI:T:WPA;S:$ssid;P:$passphrase;;';
+
+  /// Groups 8-digit numeric passwords as `1234 5678` for effortless reading.
+  String get formattedPassphrase {
+    if (passphrase.length == 8 && RegExp(r'^\d{8}$').hasMatch(passphrase)) {
+      return '${passphrase.substring(0, 4)} ${passphrase.substring(4)}';
+    }
+    return passphrase;
+  }
 }
 
 class AndroidSafFile {
@@ -406,6 +414,22 @@ class PlatformBridge {
 
   // ---------------- Firewall & True Offline Local Hotspot Helpers ----------------
 
+  Future<bool> checkWindowsFirewallAllowed() async {
+    if (!Platform.isWindows) return true;
+    try {
+      final res = await Process.run('netsh', [
+        'advfirewall',
+        'firewall',
+        'show',
+        'rule',
+        'name=${BrandConfig.appName} (Inbound)',
+      ]);
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String> ensureWindowsFirewallRules(int appPort, int webPort) async {
     if (!Platform.isWindows) return 'Not applicable on this OS';
     try {
@@ -433,7 +457,18 @@ class PlatformBridge {
     return 'sudo ufw allow $appPort/tcp && sudo ufw allow $webPort/tcp && sudo ufw allow 5353,$discPort/udp';
   }
 
-  Future<NativeHotspotInfo> startLocalHotspot() async {
+  String _cleanHotspotDeviceSlug(String? alias) {
+    final raw = (alias ?? '').replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+    if (raw.isEmpty) return 'Device';
+    return raw.length > 12 ? raw.substring(0, 12) : raw;
+  }
+
+  String _generateSimplePinPassword() {
+    final rand = math.Random.secure();
+    return List.generate(8, (_) => rand.nextInt(10).toString()).join();
+  }
+
+  Future<NativeHotspotInfo> startLocalHotspot({String? deviceAlias}) async {
     if (Platform.isAndroid) {
       try {
         final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('startLocalHotspot');
@@ -451,13 +486,14 @@ class PlatformBridge {
     }
 
     if (Platform.isWindows) {
-      return _startWindowsWiFiDirectSoftAp();
+      return _startWindowsWiFiDirectSoftAp(deviceAlias: deviceAlias);
     }
 
     if (Platform.isLinux) {
       try {
-        final ssid = '${BrandConfig.appName}-${1000 + DateTime.now().millisecond}';
-        final pass = 'LS${DateTime.now().millisecondsSinceEpoch % 10000000}';
+        final slug = _cleanHotspotDeviceSlug(deviceAlias);
+        final ssid = '$slug@${BrandConfig.appName}';
+        final pass = _generateSimplePinPassword();
         final r = await Process.run('nmcli', [
           'device',
           'wifi',
@@ -498,14 +534,15 @@ class PlatformBridge {
 
   /// True 100% OFFLINE Windows Direct Hotspot using WinRT WiFiDirectAdvertisementPublisher
   /// (requires zero internet and zero admin rights!).
-  Future<NativeHotspotInfo> _startWindowsWiFiDirectSoftAp() async {
+  Future<NativeHotspotInfo> _startWindowsWiFiDirectSoftAp({String? deviceAlias}) async {
     await stopLocalHotspot();
     try {
-      final rand = math.Random.secure();
-      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      final suffix = List.generate(4, (_) => chars[rand.nextInt(chars.length)]).join();
-      final pass = List.generate(10, (_) => chars[rand.nextInt(chars.length)]).join();
-      final ssid = 'DIRECT-$suffix-${BrandConfig.appName}';
+      final slug = _cleanHotspotDeviceSlug(deviceAlias);
+      final pass = _generateSimplePinPassword();
+      // WinRT Wi-Fi Direct requires the 10-char `DIRECT-XX-` prefix; append clean `<Device>@<App>`.
+      final suffix = '$slug@${BrandConfig.appName}';
+      final maxTail = 32 - 'DIRECT-LS-'.length;
+      final ssid = 'DIRECT-LS-${suffix.length > maxTail ? suffix.substring(0, maxTail) : suffix}';
 
       final script = '''
 \$ErrorActionPreference = 'Stop'
