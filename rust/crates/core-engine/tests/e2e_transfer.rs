@@ -330,5 +330,18 @@ async fn e2e_web_share_pin_rate_limit_upload_and_zip64_download() {
     assert!(zip_bytes.starts_with(b"PK\x03\x04"));
     assert!(zip_bytes.windows(15).any(|w| w == b"hello web guest"));
 
+    // 5. Guest leaves via sendBeacon-friendly POST /leave -> immediately pruned from connected_clients
+    assert_eq!(host.web_share_snapshot().connected_clients.len(), 1);
+    let (st, _) = http_req(
+        web.port,
+        Method::POST,
+        &format!("/api/v1/sessions/{sid}/leave?token={token}"),
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(host.web_share_snapshot().connected_clients.len(), 0);
+
     host.shutdown();
 }
