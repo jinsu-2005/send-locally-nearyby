@@ -29,7 +29,7 @@ class _AppsPickerSheet extends StatefulWidget {
 class _AppsPickerSheetState extends State<_AppsPickerSheet> {
   final _searchCtrl = TextEditingController();
   List<InstalledAppInfo> _allApps = const [];
-  final Set<String> _selectedPaths = {};
+  final Map<String, String> _selectedDisplayByPath = {};
   bool _loading = true;
   bool _showSystem = false;
   String _query = '';
@@ -64,6 +64,15 @@ class _AppsPickerSheetState extends State<_AppsPickerSheet> {
       return app.name.toLowerCase().contains(q) ||
           app.packageName.toLowerCase().contains(q);
     }).toList();
+  }
+
+  String _safeApkFilename(InstalledAppInfo app) {
+    final cleaned = app.name
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final base = cleaned.isEmpty ? app.packageName : cleaned;
+    return base.toLowerCase().endsWith('.apk') ? base : '$base.apk';
   }
 
   @override
@@ -163,16 +172,16 @@ class _AppsPickerSheetState extends State<_AppsPickerSheet> {
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, i) {
                           final app = list[i];
-                          final selected = _selectedPaths.contains(app.apkPath);
+                          final selected = _selectedDisplayByPath.containsKey(app.apkPath);
                           return InkWell(
                             borderRadius: BorderRadius.circular(14),
                             onTap: () {
                               HapticFeedback.selectionClick();
                               setState(() {
                                 if (selected) {
-                                  _selectedPaths.remove(app.apkPath);
+                                  _selectedDisplayByPath.remove(app.apkPath);
                                 } else {
-                                  _selectedPaths.add(app.apkPath);
+                                  _selectedDisplayByPath[app.apkPath] = _safeApkFilename(app);
                                 }
                               });
                             },
@@ -253,14 +262,20 @@ class _AppsPickerSheetState extends State<_AppsPickerSheet> {
                         },
                       ),
           ),
-          if (_selectedPaths.isNotEmpty)
+          if (_selectedDisplayByPath.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
               child: PrismGradientButton(
-                label: 'Select ${_selectedPaths.length} App${_selectedPaths.length > 1 ? 's' : ''}',
+                label:
+                    'Select ${_selectedDisplayByPath.length} App${_selectedDisplayByPath.length > 1 ? 's' : ''}',
                 icon: LucideIcons.check,
                 colors: [p.emerald, p.cyan],
-                onPressed: () => Navigator.of(context).pop(_selectedPaths.toList()),
+                onPressed: () {
+                  final encoded = _selectedDisplayByPath.entries
+                      .map((e) => '${e.key}\t${e.value}')
+                      .toList();
+                  Navigator.of(context).pop(encoded);
+                },
               ),
             ),
         ],
