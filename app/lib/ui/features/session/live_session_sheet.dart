@@ -18,6 +18,7 @@ import '../../shared/common_widgets.dart';
 import '../send/apps_picker_sheet.dart';
 
 /// Compact glowing banner shown when one or more connected rooms stay open in the background.
+/// Supports instant room switching and "Send to All" broadcasting when 2+ devices are connected!
 class LiveSessionBanner extends ConsumerWidget {
   const LiveSessionBanner({super.key, required this.sessions});
 
@@ -28,6 +29,7 @@ class LiveSessionBanner extends ConsumerWidget {
     if (sessions.isEmpty) return const SizedBox.shrink();
     final p = context.palette;
     final primary = sessions.first;
+    final multi = sessions.length > 1;
 
     return SurfaceCard(
       radius: 18,
@@ -38,7 +40,7 @@ class LiveSessionBanner extends ConsumerWidget {
       child: Row(
         children: [
           TintedIconBadge(
-            icon: osIcon(primary.peerOs),
+            icon: multi ? LucideIcons.users : osIcon(primary.peerOs),
             color: p.emerald,
             size: 36,
             iconSize: 17,
@@ -53,20 +55,23 @@ class LiveSessionBanner extends ConsumerWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        primary.peerAlias,
+                        multi ? '${sessions.length} Devices Connected' : primary.peerAlias,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
                     ),
                     const SizedBox(width: 6),
-                    StatusDotPill(label: 'Connected', color: p.emerald),
+                    if (!multi) StatusDotPill(label: 'Connected', color: p.emerald),
                   ],
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${primary.peerIp} · Code ${primary.verificationCode}'
-                  '${sessions.length > 1 ? ' · +${sessions.length - 1}' : ''}',
+                  multi
+                      ? sessions.map((s) => s.peerAlias).take(3).join(', ')
+                      : '${primary.peerIp} · Code ${primary.verificationCode}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppTheme.mono(size: 11.5, color: p.muted),
                 ),
               ],
@@ -74,24 +79,188 @@ class LiveSessionBanner extends ConsumerWidget {
           ),
           const SizedBox(width: 8),
           FilledButton(
-            onPressed: () => openLiveSessionRoom(context, primary.sessionId),
+            onPressed: () {
+              if (multi) {
+                openConnectedDevicesSheet(context);
+              } else {
+                openLiveSessionRoom(context, primary.sessionId);
+              }
+            },
             style: FilledButton.styleFrom(
               backgroundColor: p.emerald,
               foregroundColor: readableOnColor(p.emerald),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             ),
-            child: const Text('Open', style: TextStyle(fontWeight: FontWeight.w700)),
+            child: Text(
+              multi ? 'Rooms' : 'Open',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
-          const SizedBox(width: 4),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Disconnect',
-            onPressed: () => ref
-                .read(engineControllerProvider.notifier)
-                .disconnectSession(primary.sessionId),
-            icon: Icon(LucideIcons.unplug, size: 17, color: p.danger),
-          ),
+          if (!multi) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Disconnect',
+              onPressed: () => ref
+                  .read(engineControllerProvider.notifier)
+                  .disconnectSession(primary.sessionId),
+              icon: Icon(LucideIcons.unplug, size: 17, color: p.danger),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// Multi-Device Switcher & Broadcast Sheet when 2+ App devices are connected simultaneously.
+Future<void> openConnectedDevicesSheet(BuildContext context) {
+  return showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => const _ConnectedDevicesSheet(),
+  );
+}
+
+class _ConnectedDevicesSheet extends ConsumerWidget {
+  const _ConnectedDevicesSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final sessions = ref.watch(engineControllerProvider).appSessions;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+      child: Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: SurfaceCard(
+            radius: 24,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: p.border,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    TintedIconBadge(
+                      icon: LucideIcons.users,
+                      color: p.emerald,
+                      size: 36,
+                      iconSize: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Connected Devices (${sessions.length})',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: Icon(LucideIcons.x, size: 18, color: p.muted),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                for (final sess in sessions) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: p.surfaceAlt.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: p.emerald.withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      children: [
+                        TintedIconBadge(
+                          icon: osIcon(sess.peerOs),
+                          color: p.emerald,
+                          size: 34,
+                          iconSize: 16,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                sess.peerAlias,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                '${sess.peerIp} · Code ${sess.verificationCode}',
+                                style: AppTheme.mono(size: 11, color: p.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: p.emerald,
+                            foregroundColor: readableOnColor(p.emerald),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            openLiveSessionRoom(context, sess.sessionId);
+                          },
+                          child: const Text('Open', style: TextStyle(fontWeight: FontWeight.w700)),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Disconnect',
+                          onPressed: () => ref
+                              .read(engineControllerProvider.notifier)
+                              .disconnectSession(sess.sessionId),
+                          icon: Icon(LucideIcons.unplug, size: 16, color: p.danger),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (sessions.length >= 2) ...[
+                  const SizedBox(height: 6),
+                  PrismGradientButton(
+                    label: 'Send Files to All (${sessions.length})',
+                    icon: LucideIcons.sendHorizontal,
+                    colors: [p.primary, p.cyan],
+                    onPressed: () async {
+                      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+                      final paths = res?.paths.whereType<String>().toList() ?? const [];
+                      if (paths.isNotEmpty) {
+                        await ref
+                            .read(engineControllerProvider.notifier)
+                            .sendItemsToAllSessions(paths);
+                        if (context.mounted) Navigator.of(context).pop();
+                      }
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
