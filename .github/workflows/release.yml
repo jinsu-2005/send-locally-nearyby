@@ -33,8 +33,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
@@ -78,9 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -139,8 +135,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
@@ -196,8 +190,6 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
@@ -231,8 +223,6 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'

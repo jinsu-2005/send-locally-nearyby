@@ -1,10 +1,40 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localshare/core/models/engine_models.dart';
 import 'package:localshare/core/rust_bridge/api.dart' as rust;
 import 'package:localshare/core/rust_bridge/frb_generated.dart';
+
+ExternalLibrary? _findTestNativeLibrary() {
+  final fileName = Platform.isWindows
+      ? 'localshare_core.dll'
+      : Platform.isMacOS
+          ? 'liblocalshare_core.dylib'
+          : 'liblocalshare_core.so';
+  final directCandidates = <String>[
+    if (Platform.isLinux) 'build/native_assets/linux/$fileName',
+    if (Platform.isMacOS) 'build/native_assets/macos/$fileName',
+    if (Platform.isWindows) 'build/native_assets/windows/$fileName',
+  ];
+  for (final path in directCandidates) {
+    if (File(path).existsSync()) {
+      return ExternalLibrary.open(path);
+    }
+  }
+  final nativeAssetsDir = Directory('build/native_assets');
+  if (nativeAssetsDir.existsSync()) {
+    for (final entity in nativeAssetsDir.listSync(recursive: true)) {
+      if (entity is File &&
+          entity.uri.pathSegments.last == fileName &&
+          !entity.path.contains('android')) {
+        return ExternalLibrary.open(entity.path);
+      }
+    }
+  }
+  return null;
+}
 
 void main() {
   test('formatBytes and formatSpeed produce clean tabular strings', () {
@@ -36,7 +66,7 @@ void main() {
   });
 
   test('Live Dart <-> Rust FFI initializes engine, starts Web Share, and runs diagnostics', () async {
-    await RustLib.init();
+    await RustLib.init(externalLibrary: _findTestNativeLibrary());
     final tmp = await Directory.systemTemp.createTemp('localshare_ffi_test_');
     try {
       final bootJson = await rust.initEngine(
