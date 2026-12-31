@@ -17,7 +17,7 @@ import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
 import '../send/apps_picker_sheet.dart';
 
-/// Compact glowing banner shown when one or more Two-Way rooms stay open in the background.
+/// Compact glowing banner shown when one or more connected rooms stay open in the background.
 class LiveSessionBanner extends ConsumerWidget {
   const LiveSessionBanner({super.key, required this.sessions});
 
@@ -60,7 +60,7 @@ class LiveSessionBanner extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    StatusDotPill(label: 'Two-Way', color: p.emerald),
+                    StatusDotPill(label: 'Connected', color: p.emerald),
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -77,9 +77,10 @@ class LiveSessionBanner extends ConsumerWidget {
             onPressed: () => openLiveSessionRoom(context, primary.sessionId),
             style: FilledButton.styleFrom(
               backgroundColor: p.emerald,
+              foregroundColor: readableOnColor(p.emerald),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             ),
-            child: const Text('Open Room'),
+            child: const Text('Open', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
           const SizedBox(width: 4),
           IconButton(
@@ -96,7 +97,7 @@ class LiveSessionBanner extends ConsumerWidget {
   }
 }
 
-/// Opens the full-screen Two-Way Share Room for an active peer session.
+/// Opens the full-screen Share Room for an active peer session.
 Future<void> openLiveSessionRoom(BuildContext context, String sessionId) {
   return Navigator.of(context, rootNavigator: true).push<void>(
     MaterialPageRoute<void>(
@@ -278,7 +279,7 @@ class _LiveSessionRoomScreenState extends ConsumerState<LiveSessionRoomScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 8),
-                                    StatusDotPill(label: 'Two-Way', color: p.emerald),
+                                    StatusDotPill(label: 'Connected', color: p.emerald),
                                   ],
                                 ),
                                 Text(
@@ -331,7 +332,7 @@ class _LiveSessionRoomScreenState extends ConsumerState<LiveSessionRoomScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'The peer left the two-way share room.',
+                                'The other device disconnected.',
                                 style: TextStyle(fontSize: 12.5, color: p.muted),
                               ),
                               const SizedBox(height: 14),
@@ -388,8 +389,8 @@ class _LiveSessionRoomScreenState extends ConsumerState<LiveSessionRoomScreen> {
                               const SizedBox(height: 8),
                               Text(
                                 _dragging
-                                    ? 'Release to send straight to ${session.peerAlias}!'
-                                    : 'Tip: Drag & drop files/folders anywhere here, or press Ctrl+V to send clipboard text.',
+                                    ? 'Drop to send to ${session.peerAlias}'
+                                    : 'Drag & drop files here, or press Ctrl+V to paste.',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   color: _dragging ? p.cyan : p.muted,
@@ -448,7 +449,7 @@ class _LiveSessionRoomScreenState extends ConsumerState<LiveSessionRoomScreen> {
                         ),
                       ),
 
-                    // Unified Two-Way Stream (Files + Messages)
+                    // Live Activity Stream (Files + Messages)
                     Expanded(
                       child: feed.isEmpty
                           ? Center(
@@ -465,12 +466,12 @@ class _LiveSessionRoomScreenState extends ConsumerState<LiveSessionRoomScreen> {
                                     ),
                                     const SizedBox(height: 12),
                                     const Text(
-                                      'Two-Way Room Ready',
+                                      'Share Room Ready',
                                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                                     ),
                                     const SizedBox(height: 5),
                                     Text(
-                                      'Both you and ${session.peerAlias} can send files, folders, apps, or links anytime without reconnecting.',
+                                      'Send files, folders, apps, or links — items from ${session.peerAlias} appear right here.',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(color: p.muted, fontSize: 13),
                                     ),
