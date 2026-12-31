@@ -12,6 +12,14 @@
       "tintColor": "3B82F6",
       "versions": [
         {
+          "version": "1.0.0",
+          "date": "2026-12-31",
+          "localizedDescription": "Automated GitHub Actions release.",
+          "downloadURL": "https://github.com/jinsu-2005/send-locally-nearyby/releases/download/v1.0.0/LocalShare-v1.0.0-iOS-unsigned.ipa",
+          "size": 20508675,
+          "sha256": "66392d8866280ed89506624458c46298f0650933c06a0921eaabf67d8dcc522a"
+        },
+        {
           "version": "0.1.0",
           "date": "2026-12-31",
           "localizedDescription": "Automated GitHub Actions release.",
@@ -20,9 +28,9 @@
           "sha256": "426282549dd5e3d2d6210bae296cfd338b4af709079ef6454d2c47aaea92e266"
         }
       ],
-      "version": "0.1.0",
-      "downloadURL": "https://github.com/jinsu-2005/send-locally-nearyby/releases/download/v0.1.0/LocalShare-v0.1.0-iOS-unsigned.ipa",
-      "size": 19654612
+      "version": "1.0.0",
+      "downloadURL": "https://github.com/jinsu-2005/send-locally-nearyby/releases/download/v1.0.0/LocalShare-v1.0.0-iOS-unsigned.ipa",
+      "size": 20508675
     }
   ]
 }
