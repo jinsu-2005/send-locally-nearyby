@@ -17,6 +17,7 @@ import '../features/settings/settings_screen.dart';
 import '../features/web_share/web_share_screen.dart';
 import '../shared/common_widgets.dart';
 import '../shared/connect_hub_sheet.dart';
+import '../shared/hotspot_sheet.dart';
 
 final activeTabIndexProvider = StateProvider<int>((ref) => 0);
 
@@ -76,7 +77,7 @@ class _NavSpec {
 }
 
 const _navItems = [
-  _NavSpec('Home', 'Home', LucideIcons.radar, 'emerald'),
+  _NavSpec('Home', 'Home', LucideIcons.house, 'emerald'),
   _NavSpec('Web Share', 'Web', LucideIcons.globe, 'cyan'),
   _NavSpec('History', 'History', LucideIcons.clock, 'violet'),
   _NavSpec('Settings', 'Settings', LucideIcons.settings, 'primary'),
@@ -273,7 +274,10 @@ class _AppShellState extends ConsumerState<AppShell> {
       },
     );
 
-    final isDesktopLayout = MediaQuery.of(context).size.width >= 760;
+    final screenSize = MediaQuery.of(context).size;
+    // Only use Desktop sidebar when BOTH width AND height can comfortably fit it
+    // (prevents mobile/short windows from ever collapsing into a clipped sidebar!).
+    final isDesktopLayout = screenSize.width >= 760 && screenSize.height >= 520;
 
     final bodyContent = st.initializing
         ? Center(
@@ -328,17 +332,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                   ),
                 ),
               )
-            : Column(
-                children: [
-                  if (!st.hasLanConnection && st.hotspot?.active != true)
-                    _OfflineHotspotBanner(
-                      onStartHotspot: () => ref
-                          .read(engineControllerProvider.notifier)
-                          .toggleLocalHotspot(true),
-                    ),
-                  Expanded(child: widget.navigationShell),
-                ],
-              );
+            : widget.navigationShell;
 
     // ---------------- Desktop Left Glass Sidebar Shell ----------------
     if (isDesktopLayout) {
@@ -428,7 +422,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                             child: _sidebarExpanded
                                 ? PrismGradientButton(
                                     label: 'Quick Connect',
-                                    icon: LucideIcons.qrCode,
+                                    icon: LucideIcons.link2,
                                     onPressed: () => _openConnectHub(initialTab: 0),
                                   )
                                 : Tooltip(
@@ -444,7 +438,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                                           borderRadius: BorderRadius.circular(14),
                                         ),
                                         child: const Icon(
-                                          LucideIcons.qrCode,
+                                          LucideIcons.link2,
                                           color: Colors.white,
                                           size: 19,
                                         ),
@@ -546,7 +540,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                             ),
                           ),
 
-                          // Bottom LAN IP + Theme toggle
+                          // Compact Status + Theme Footer (no duplicate IP box!)
                           Padding(
                             padding: const EdgeInsets.all(12),
                             child: Container(
@@ -557,7 +551,11 @@ class _AppShellState extends ConsumerState<AppShell> {
                               decoration: BoxDecoration(
                                 color: p.surfaceAlt.withValues(alpha: 0.65),
                                 borderRadius: BorderRadius.circular(13),
-                                border: Border.all(color: p.border.withValues(alpha: 0.7)),
+                                border: Border.all(
+                                  color: st.hotspot?.active == true
+                                      ? p.amber.withValues(alpha: 0.5)
+                                      : p.border.withValues(alpha: 0.7),
+                                ),
                               ),
                               child: Row(
                                 mainAxisAlignment: _sidebarExpanded
@@ -566,30 +564,48 @@ class _AppShellState extends ConsumerState<AppShell> {
                                 children: [
                                   if (_sidebarExpanded)
                                     Expanded(
-                                      child: Row(
-                                        children: [
-                                          Container(
-                                            width: 7,
-                                            height: 7,
-                                            decoration: BoxDecoration(
-                                              color: st.hasLanConnection
-                                                  ? p.emerald
-                                                  : p.amber,
-                                              shape: BoxShape.circle,
-                                            ),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(8),
+                                        onTap: (st.hotspot?.active == true || !st.hasLanConnection)
+                                            ? () => openHotspotQuickSheet(context)
+                                            : null,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(vertical: 2),
+                                          child: Row(
+                                            children: [
+                                              Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  color: st.hotspot?.active == true
+                                                      ? p.amber
+                                                      : st.hasLanConnection
+                                                          ? p.emerald
+                                                          : p.amber,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 7),
+                                              Expanded(
+                                                child: Text(
+                                                  st.hotspot?.active == true
+                                                      ? 'Hotspot · View QR'
+                                                      : st.hasLanConnection
+                                                          ? 'Ready'
+                                                          : 'Offline',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: st.hotspot?.active == true
+                                                        ? p.amber
+                                                        : p.muted,
+                                                  ),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                          const SizedBox(width: 7),
-                                          Expanded(
-                                            child: Text(
-                                              st.hasLanConnection
-                                                  ? st.primaryIp
-                                                  : 'Offline',
-                                              style: AppTheme.mono(
-                                                  size: 11.5, color: p.muted),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   IconButton(
@@ -659,7 +675,14 @@ class _AppShellState extends ConsumerState<AppShell> {
                         if (st.hotspot?.active == true)
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
-                            child: StatusDotPill(label: 'Hotspot', color: p.amber),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                openHotspotQuickSheet(context);
+                              },
+                              child: StatusDotPill(label: 'Hotspot', color: p.amber),
+                            ),
                           ),
                         Material(
                           color: p.surfaceAlt.withValues(alpha: p.isDark ? 0.65 : 0.85),
@@ -823,9 +846,9 @@ class _ConnectFirstFloatingDock extends StatelessWidget {
                     ],
                   ),
                   child: const Icon(
-                    LucideIcons.qrCode,
+                    LucideIcons.scanLine,
                     color: Colors.white,
-                    size: 24,
+                    size: 23,
                   ),
                 ),
                 const SizedBox(height: 1),
@@ -1204,48 +1227,6 @@ class _LiveDot extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-      ),
-    );
-  }
-}
-
-class _OfflineHotspotBanner extends StatelessWidget {
-  const _OfflineHotspotBanner({required this.onStartHotspot});
-
-  final VoidCallback onStartHotspot;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: SurfaceCard(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        radius: 14,
-        borderColor: p.amber.withValues(alpha: 0.45),
-        tintColor: p.amber,
-        child: Row(
-          children: [
-            Icon(LucideIcons.wifiOff, size: 17, color: p.amber),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'No Wi-Fi detected — start an Offline Hotspot?',
-                style: TextStyle(fontSize: 12.5, color: p.text, fontWeight: FontWeight.w500),
-              ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: onStartHotspot,
-              style: FilledButton.styleFrom(
-                backgroundColor: p.amber,
-                foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              ),
-              child: const Text('Start', style: TextStyle(fontWeight: FontWeight.w700)),
-            ),
-          ],
-        ),
       ),
     );
   }
