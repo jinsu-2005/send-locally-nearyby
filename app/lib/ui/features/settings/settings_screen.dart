@@ -702,7 +702,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     Divider(height: 1, color: p.border.withValues(alpha: 0.6)),
                     _SettingTile(
-                      icon: LucideIcons.github,
+                      icon: LucideIcons.codeXml,
                       iconColor: p.text,
                       title: 'GitHub Repository',
                       subtitle: 'github.com/${BrandConfig.githubRepo}',
