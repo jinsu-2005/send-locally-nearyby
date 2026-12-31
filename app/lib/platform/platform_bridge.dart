@@ -14,20 +14,56 @@ import 'package:window_manager/window_manager.dart';
 
 import '../core/config/brand_config.dart';
 
+class HotspotCredentials {
+  const HotspotCredentials({
+    required this.ssid,
+    required this.password,
+    this.isCustom = false,
+  });
+
+  final String ssid;
+  final String password;
+  final bool isCustom;
+
+  Map<String, dynamic> toJson() => {
+    'ssid': ssid,
+    'password': password,
+    'isCustom': isCustom,
+  };
+
+  factory HotspotCredentials.fromJson(Map<String, dynamic> json) {
+    return HotspotCredentials(
+      ssid: ((json['ssid'] ?? json['name']) as String?)?.trim() ?? '',
+      password: (json['password'] as String?)?.trim() ?? '',
+      isCustom: (json['isCustom'] as bool?) ?? false,
+    );
+  }
+}
+
 class NativeHotspotInfo {
   const NativeHotspotInfo({
     required this.active,
     required this.ssid,
     required this.passphrase,
     this.note,
+    this.disablesWifi = false,
   });
 
   final bool active;
   final String ssid;
   final String passphrase;
   final String? note;
+  final bool disablesWifi;
 
-  String get wifiQrPayload => 'WIFI:T:WPA;S:$ssid;P:$passphrase;;';
+  static String _escapeWifiQr(String raw) => raw
+      .replaceAll(r'\', r'\\')
+      .replaceAll(';', r'\;')
+      .replaceAll(',', r'\,')
+      .replaceAll(':', r'\:')
+      .replaceAll('"', r'\"');
+
+  String get wifiQrPayload =>
+      'WIFI:T:WPA;S:${_escapeWifiQr(ssid)};P:${_escapeWifiQr(passphrase)};;';
 
   /// Groups 8-digit numeric passwords as `1234 5678` for effortless reading.
   String get formattedPassphrase {
@@ -457,18 +493,141 @@ class PlatformBridge {
     return 'sudo ufw allow $appPort/tcp && sudo ufw allow $webPort/tcp && sudo ufw allow 5353,$discPort/udp';
   }
 
+  static const List<String> _hotspotWordsA = [
+    'fast', 'blue', 'mint', 'warm', 'cool',
+    'calm', 'gold', 'pure', 'neat', 'safe',
+    'soft', 'bold', 'kind', 'easy', 'wide',
+    'high', 'true', 'live', 'free', 'open',
+  ];
+
+  static const List<String> _hotspotWordsB = [
+    'drop', 'beam', 'link', 'wave', 'port',
+    'node', 'path', 'glow', 'flow', 'kite',
+    'star', 'leaf', 'peak', 'wind', 'dock',
+    'ring', 'core', 'line', 'sync', 'spot',
+  ];
+
   String _cleanHotspotDeviceSlug(String? alias) {
     final raw = (alias ?? '').replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
     if (raw.isEmpty) return 'Device';
     return raw.length > 12 ? raw.substring(0, 12) : raw;
   }
 
-  String _generateSimplePinPassword() {
+  /// Friendly 10-character readable password: 2 short lowercase words + 2 digits
+  /// (e.g. `fastdrop74`, `mintbeam36`) — zero symbols, <= 10 chars, WPA2-safe (>= 8 chars).
+  String _generateSimpleReadablePassword() {
     final rand = math.Random.secure();
-    return List.generate(8, (_) => rand.nextInt(10).toString()).join();
+    final w1 = _hotspotWordsA[rand.nextInt(_hotspotWordsA.length)];
+    final w2 = _hotspotWordsB[rand.nextInt(_hotspotWordsB.length)];
+    final digits = 10 + rand.nextInt(90);
+    return '$w1$w2$digits';
   }
 
-  Future<NativeHotspotInfo> startLocalHotspot({String? deviceAlias}) async {
+  String _sanitizeHotspotName(String raw, {String? fallbackAlias}) {
+    final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F|]'), '').trim();
+    if (cleaned.isEmpty) {
+      final slug = _cleanHotspotDeviceSlug(
+        fallbackAlias ?? Platform.localHostname.split('.').first,
+      );
+      return '$slug@${BrandConfig.appName}';
+    }
+    return cleaned.length > 32 ? cleaned.substring(0, 32) : cleaned;
+  }
+
+  String _sanitizeHotspotPassword(String raw) {
+    final cleaned = raw.replaceAll(RegExp(r'[\x00-\x1F\x7F|]'), '').trim();
+    if (cleaned.isEmpty) {
+      return _generateSimpleReadablePassword();
+    }
+    if (cleaned.length < 8) {
+      throw ArgumentError('Hotspot password must be at least 8 characters');
+    }
+    return cleaned.length > 63 ? cleaned.substring(0, 63) : cleaned;
+  }
+
+  String _formatWindowsDirectSsid(String rawName, {String? fallbackAlias}) {
+    final cleaned = _sanitizeHotspotName(rawName, fallbackAlias: fallbackAlias);
+    final hasDirectPrefix = RegExp(r'^DIRECT-[A-Za-z0-9]{2}-').hasMatch(cleaned);
+    final full = hasDirectPrefix ? cleaned : 'DIRECT-LS-$cleaned';
+    return full.length > 32 ? full.substring(0, 32) : full;
+  }
+
+  String _escapePowerShellSingleQuoted(String value) =>
+      value.replaceAll("'", "''");
+
+  Future<File> _hotspotPrefsFile() async {
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory(p.join(support.path, BrandConfig.slug));
+    await dir.create(recursive: true);
+    return File(p.join(dir.path, 'hotspot_prefs.json'));
+  }
+
+  Future<HotspotCredentials> loadHotspotCredentials({
+    String? defaultAlias,
+  }) async {
+    try {
+      final file = await _hotspotPrefsFile();
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          final creds = HotspotCredentials.fromJson(decoded);
+          if (creds.ssid.isNotEmpty && creds.password.length >= 8) {
+            return creds;
+          }
+        }
+      }
+    } catch (_) {}
+
+    final slug = _cleanHotspotDeviceSlug(
+      defaultAlias ?? Platform.localHostname.split('.').first,
+    );
+    final generated = HotspotCredentials(
+      ssid: '$slug@${BrandConfig.appName}',
+      password: _generateSimpleReadablePassword(),
+      isCustom: false,
+    );
+    try {
+      final file = await _hotspotPrefsFile();
+      await file.writeAsString(jsonEncode(generated.toJson()), flush: true);
+    } catch (_) {}
+    return generated;
+  }
+
+  Future<({String name, String password})> loadSavedHotspotConfig({
+    String? defaultAlias,
+  }) async {
+    final creds = await loadHotspotCredentials(defaultAlias: defaultAlias);
+    return (name: creds.ssid, password: creds.password);
+  }
+
+  Future<void> saveHotspotConfig({
+    required String name,
+    required String password,
+  }) async {
+    final cleanName = _sanitizeHotspotName(name);
+    final cleanPass = _sanitizeHotspotPassword(password);
+    final creds = HotspotCredentials(
+      ssid: cleanName,
+      password: cleanPass,
+      isCustom: true,
+    );
+    final file = await _hotspotPrefsFile();
+    await file.writeAsString(jsonEncode(creds.toJson()), flush: true);
+  }
+
+  Future<void> openAndroidHotspotSettings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('openHotspotSettings');
+    } catch (_) {}
+  }
+
+  Future<NativeHotspotInfo> startLocalHotspot({
+    String? deviceAlias,
+    String? customName,
+    String? customPassword,
+  }) async {
     if (Platform.isAndroid) {
       try {
         final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('startLocalHotspot');
@@ -478,6 +637,7 @@ class PlatformBridge {
             ssid: (res['ssid'] as String?) ?? '',
             passphrase: (res['passphrase'] as String?) ?? '',
             note: res['note'] as String?,
+            disablesWifi: (res['disablesWifi'] as bool?) ?? false,
           );
         }
       } catch (e) {
@@ -486,14 +646,23 @@ class PlatformBridge {
     }
 
     if (Platform.isWindows) {
-      return _startWindowsWiFiDirectSoftAp(deviceAlias: deviceAlias);
+      return _startWindowsWiFiDirectSoftAp(
+        deviceAlias: deviceAlias,
+        customName: customName,
+        customPassword: customPassword,
+      );
     }
 
     if (Platform.isLinux) {
       try {
-        final slug = _cleanHotspotDeviceSlug(deviceAlias);
-        final ssid = '$slug@${BrandConfig.appName}';
-        final pass = _generateSimplePinPassword();
+        final saved = await loadSavedHotspotConfig(defaultAlias: deviceAlias);
+        final ssid = _sanitizeHotspotName(
+          (customName != null && customName.trim().isNotEmpty) ? customName : saved.name,
+          fallbackAlias: deviceAlias,
+        );
+        final pass = (customPassword != null && customPassword.trim().length >= 8)
+            ? _sanitizeHotspotPassword(customPassword)
+            : saved.password;
         final r = await Process.run('nmcli', [
           'device',
           'wifi',
@@ -534,15 +703,24 @@ class PlatformBridge {
 
   /// True 100% OFFLINE Windows Direct Hotspot using WinRT WiFiDirectAdvertisementPublisher
   /// (requires zero internet and zero admin rights!).
-  Future<NativeHotspotInfo> _startWindowsWiFiDirectSoftAp({String? deviceAlias}) async {
+  Future<NativeHotspotInfo> _startWindowsWiFiDirectSoftAp({
+    String? deviceAlias,
+    String? customName,
+    String? customPassword,
+  }) async {
     await stopLocalHotspot();
     try {
-      final slug = _cleanHotspotDeviceSlug(deviceAlias);
-      final pass = _generateSimplePinPassword();
-      // WinRT Wi-Fi Direct requires the 10-char `DIRECT-XX-` prefix; append clean `<Device>@<App>`.
-      final suffix = '$slug@${BrandConfig.appName}';
-      final maxTail = 32 - 'DIRECT-LS-'.length;
-      final ssid = 'DIRECT-LS-${suffix.length > maxTail ? suffix.substring(0, maxTail) : suffix}';
+      final saved = await loadSavedHotspotConfig(defaultAlias: deviceAlias);
+      final rawName = (customName != null && customName.trim().isNotEmpty)
+          ? customName
+          : saved.name;
+      final pass = (customPassword != null && customPassword.trim().length >= 8)
+          ? _sanitizeHotspotPassword(customPassword)
+          : saved.password;
+      // WinRT Wi-Fi Direct requires the 10-char `DIRECT-XX-` prefix; prepend `DIRECT-LS-` if absent.
+      final ssid = _formatWindowsDirectSsid(rawName, fallbackAlias: deviceAlias);
+      final psSsid = _escapePowerShellSingleQuoted(ssid);
+      final psPass = _escapePowerShellSingleQuoted(pass);
 
       final script = '''
 \$ErrorActionPreference = 'Stop'
@@ -551,14 +729,14 @@ class PlatformBridge {
 \$pub = New-Object Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher
 \$pub.Advertisement.IsAutonomousGroupOwnerEnabled = \$true
 \$pub.Advertisement.LegacySettings.IsEnabled = \$true
-\$pub.Advertisement.LegacySettings.Ssid = '$ssid'
+\$pub.Advertisement.LegacySettings.Ssid = '$psSsid'
 \$cred = New-Object Windows.Security.Credentials.PasswordCredential
-\$cred.Password = '$pass'
+\$cred.Password = '$psPass'
 \$pub.Advertisement.LegacySettings.Passphrase = \$cred
 \$pub.Start()
 Start-Sleep -Milliseconds 900
 if (\$pub.Status -eq 'Started') {
-  Write-Output ("READY|" + \$pub.Advertisement.LegacySettings.Ssid + "|" + \$pub.Advertisement.LegacySettings.Passphrase)
+  Write-Output ("READY|" + \$pub.Advertisement.LegacySettings.Ssid + "|" + \$cred.Password)
   [Console]::Out.Flush()
   while (\$true) { Start-Sleep -Seconds 60 }
 } else {
@@ -574,16 +752,30 @@ if (\$pub.Status -eq 'Started') {
       _windowsSoftApProcess = proc;
 
       final completer = Completer<NativeHotspotInfo>();
+      final stderrBuf = StringBuffer();
+      unawaited(
+        proc.stderr.transform(utf8.decoder).listen((chunk) {
+          if (stderrBuf.length < 400) stderrBuf.write(chunk);
+        }).asFuture<void>().catchError((_) {}),
+      );
+
       late StreamSubscription<String> sub;
       sub = proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         if (completer.isCompleted) return;
         if (line.startsWith('READY|')) {
-          final parts = line.split('|');
+          final firstSep = line.indexOf('|');
+          final secondSep = line.indexOf('|', firstSep + 1);
+          final actualSsid = (firstSep >= 0 && secondSep > firstSep)
+              ? line.substring(firstSep + 1, secondSep)
+              : ssid;
+          final actualPass = (secondSep >= 0 && secondSep + 1 < line.length)
+              ? line.substring(secondSep + 1)
+              : pass;
           completer.complete(
             NativeHotspotInfo(
               active: true,
-              ssid: parts.length > 1 ? parts[1] : ssid,
-              passphrase: parts.length > 2 ? parts[2] : pass,
+              ssid: actualSsid,
+              passphrase: actualPass,
             ),
           );
           unawaited(sub.cancel());
@@ -599,6 +791,25 @@ if (\$pub.Status -eq 'Started') {
           unawaited(sub.cancel());
         }
       });
+
+      unawaited(
+        proc.exitCode.then((code) {
+          if (!completer.isCompleted) {
+            final errMsg = stderrBuf.toString().trim().split('\n').first.trim();
+            completer.complete(
+              NativeHotspotInfo(
+                active: false,
+                ssid: '',
+                passphrase: '',
+                note: errMsg.isNotEmpty
+                    ? 'Wi-Fi Direct SoftAP failed: $errMsg'
+                    : 'Wi-Fi Direct SoftAP exited (code $code). Ensure Wi-Fi is turned ON.',
+              ),
+            );
+            unawaited(sub.cancel());
+          }
+        }).catchError((_) {}),
+      );
 
       final info = await completer.future.timeout(
         const Duration(seconds: 7),
