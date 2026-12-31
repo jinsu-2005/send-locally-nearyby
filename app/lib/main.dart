@@ -14,8 +14,34 @@ import 'core/theme/app_theme.dart';
 import 'platform/platform_bridge.dart';
 import 'ui/shell/app_shell.dart';
 
+bool? _lastLockedToPortrait;
+
+/// Lock phones (`shortestSide < 600` logical dp) to portrait-only while allowing
+/// tablets (`shortestSide >= 600` logical dp) all orientations.
+Future<void> _applyMobileOrientationLock() async {
+  if (!(Platform.isAndroid || Platform.isIOS)) return;
+  final view = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
+  if (view == null || view.devicePixelRatio <= 0 || view.physicalSize.isEmpty) {
+    return;
+  }
+  final shortestSide = (view.physicalSize / view.devicePixelRatio).shortestSide;
+  final isPhone = shortestSide < 600;
+  if (_lastLockedToPortrait == isPhone) return;
+  _lastLockedToPortrait = isPhone;
+  if (isPhone) {
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
+  } else {
+    await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Lock mobile phones to portrait-only while keeping tablets free to rotate.
+  await _applyMobileOrientationLock();
 
   // Edge-to-edge transparent system bars on Android so our floating glass dock shines cleanly.
   if (Platform.isAndroid) {
@@ -57,6 +83,9 @@ class _LocalShareAppState extends ConsumerState<LocalShareApp>
   }
 
   Future<void> _initPostFrame() async {
+    if (PlatformBridge.isMobile) {
+      unawaited(_applyMobileOrientationLock());
+    }
     if (PlatformBridge.isDesktop) {
       await PlatformBridge.instance.initDesktopShell(
         onShowWindow: _restoreWindow,
@@ -101,6 +130,13 @@ class _LocalShareAppState extends ConsumerState<LocalShareApp>
       trayManager.removeListener(this);
     }
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (PlatformBridge.isMobile) {
+      unawaited(_applyMobileOrientationLock());
+    }
   }
 
   @override
