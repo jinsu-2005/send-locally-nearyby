@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/config/brand_config.dart';
+import '../../core/models/engine_models.dart';
 import '../../core/state/engine_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../platform/platform_bridge.dart';
@@ -263,6 +263,26 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final st = ref.watch(engineControllerProvider);
+
+    // Auto-close QR sheet the instant another device scans & requests/connects
+    // so the Accept popup or Share Room appears immediately on top!
+    ref.listen<IncomingSessionRequestModel?>(
+      engineControllerProvider.select((s) => s.pendingRequest),
+      (prev, next) {
+        if (prev == null && next != null && mounted) {
+          _closeSheet();
+        }
+      },
+    );
+    ref.listen<String?>(
+      engineControllerProvider.select((s) => s.autoOpenSessionId),
+      (prev, next) {
+        if (next != null && next.isNotEmpty && mounted) {
+          _closeSheet();
+        }
+      },
+    );
+
     final alias = st.config?.alias ?? 'This Device';
     final qrData = st.qrPairingJson.isEmpty ? '${st.primaryIp}:${st.appPort}' : st.qrPairingJson;
     final inset = MediaQuery.of(context).viewInsets.bottom;
@@ -308,18 +328,9 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                     const BrandLogoMark(size: 26),
                     const SizedBox(width: 10),
                     const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Connect Device',
-                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-                          ),
-                          Text(
-                            'Connect once — send & receive both ways',
-                            style: TextStyle(fontSize: 11.5, color: Color(0xFF8FA3C2)),
-                          ),
-                        ],
+                      child: Text(
+                        'Connect Device',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
                       ),
                     ),
                     IconButton(
@@ -419,7 +430,7 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Scan this QR from the other device to open a two-way room',
+          'Scan from another device to connect',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 12, color: p.muted),
         ),
@@ -672,8 +683,8 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
         ),
         const SizedBox(height: 14),
         PrismGradientButton(
-          label: _connecting ? 'Connecting...' : 'Connect Two-Way',
-          icon: LucideIcons.arrowLeftRight,
+          label: _connecting ? 'Connecting...' : 'Connect',
+          icon: LucideIcons.arrowRight,
           onPressed: _connecting ? null : () => _submitManualIp(st),
         ),
       ],
@@ -710,13 +721,11 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'No Wi-Fi? Direct Offline Hotspot',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                      'Offline Hotspot',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      Platform.isWindows
-                          ? 'Creates a direct private Wi-Fi network — zero router or internet'
-                          : 'Share phone-to-laptop directly with zero router or SIM',
+                      'Direct Wi-Fi between devices — no router needed',
                       style: TextStyle(fontSize: 11.5, color: p.muted),
                     ),
                   ],
@@ -759,8 +768,8 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                         children: [
                           Expanded(
                             child: SelectableText(
-                              st.hotspot!.passphrase,
-                              style: AppTheme.mono(size: 12.5, color: p.cyan),
+                              st.hotspot!.formattedPassphrase,
+                              style: AppTheme.mono(size: 13, weight: FontWeight.w700, color: p.cyan),
                             ),
                           ),
                           IconButton(
@@ -773,7 +782,7 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                               );
                               ref
                                   .read(engineControllerProvider.notifier)
-                                  .notifyToast('Copied hotspot password');
+                                  .notifyToast('Copied hotspot password', kind: 'success');
                             },
                             icon: const Icon(LucideIcons.copy),
                           ),
@@ -783,6 +792,11 @@ class _ConnectHubSheetState extends ConsumerState<_ConnectHubSheet> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '1. Scan this QR (or join Wi-Fi) on the other device.\n2. Open ${BrandConfig.appName} — devices connect automatically.',
+              style: TextStyle(fontSize: 11.5, color: p.muted),
             ),
           ],
         ],
