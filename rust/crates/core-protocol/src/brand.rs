@@ -12,4 +12,4 @@ pub const DEFAULT_APP_PORT: u16 = 54517;
 pub const DEFAULT_WEB_SHARE_PORT: u16 = 54518;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 54519;
 pub const PROTOCOL_VERSION: &str = "1";
-pub const APP_VERSION: &str = "0.1.0";
+pub const APP_VERSION: &str = "0.3.0";

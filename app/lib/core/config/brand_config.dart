@@ -19,5 +19,7 @@ class BrandConfig {
   static const int defaultDiscoveryPort = 54519;
   static const String protocolVersion = '1';
   static const String githubRepo = 'jinsu-2005/send-locally-nearyby';
-  static const String version = '0.1.0';
+  static const String websiteUrl = 'https://github.com/jinsu-2005/send-locally-nearyby';
+  static const String msStoreProductId = '';
+  static const String version = '0.3.0';
 }

@@ -62,6 +62,8 @@ class BrandConfig {{
   static const int defaultDiscoveryPort = {int(cfg.get("defaultDiscoveryPort", 54519))};
   static const String protocolVersion = {dart_str(cfg["protocolVersion"])};
   static const String githubRepo = {dart_str(cfg["githubRepo"])};
+  static const String websiteUrl = {dart_str(cfg.get("websiteUrl", ""))};
+  static const String msStoreProductId = {dart_str(cfg.get("msStoreProductId", ""))};
   static const String version = {dart_str(cfg["version"])};
 }}
 """
