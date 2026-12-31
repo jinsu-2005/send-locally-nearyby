@@ -392,6 +392,11 @@ class EngineController extends StateNotifier<AppEngineState> {
                   nextFeed = feedCopy;
                 }
               }
+              if (prog.status == 'cancelled') {
+                notifyToast('Cancelled ${prog.fileName}');
+              } else if (prog.status == 'failed' && prog.error != null && prog.error!.isNotEmpty) {
+                notifyToast(_cleanErr(prog.error!), kind: 'error');
+              }
               if (prog.status == 'completed' && prog.direction == 'incoming') {
                 if (Platform.isAndroid && prog.savedPath != null && prog.savedPath!.isNotEmpty) {
                   unawaited(
@@ -505,6 +510,12 @@ class EngineController extends StateNotifier<AppEngineState> {
             .toList();
         if (items.isNotEmpty) {
           state = state.copyWith(stagedPaths: [...state.stagedPaths, ...items]);
+        }
+      } else if (type == 'hotspot_stopped') {
+        if (state.hotspot?.active == true) {
+          state = state.copyWith(clearHotspot: true);
+          notifyToast('Offline Hotspot turned off');
+          unawaited(refreshStatus());
         }
       }
     });
@@ -706,6 +717,33 @@ class EngineController extends StateNotifier<AppEngineState> {
     }
   }
 
+  /// Broadcast files/folders/APKs to ALL currently connected app sessions at once.
+  Future<void> sendItemsToAllSessions(List<String> paths) async {
+    final sessions = state.appSessions;
+    if (paths.isEmpty || sessions.isEmpty) return;
+    for (final s in sessions) {
+      await sendItemsInSession(s.sessionId, paths);
+    }
+    notifyToast(
+      'Sending to ${sessions.length} connected device${sessions.length == 1 ? '' : 's'}',
+      kind: 'success',
+    );
+  }
+
+  /// Broadcast text or link to ALL currently connected app sessions at once.
+  Future<void> sendTextToAllSessions(String content) async {
+    final trimmed = content.trim();
+    final sessions = state.appSessions;
+    if (trimmed.isEmpty || sessions.isEmpty) return;
+    for (final s in sessions) {
+      await sendTextInSession(s.sessionId, trimmed);
+    }
+    notifyToast(
+      'Sent to ${sessions.length} device${sessions.length == 1 ? '' : 's'}',
+      kind: 'success',
+    );
+  }
+
   Future<void> disconnectSession(String sessionId) async {
     try {
       await rust.disconnectSession(sessionId: sessionId);
@@ -750,10 +788,13 @@ class EngineController extends StateNotifier<AppEngineState> {
   }
 
   Future<void> cancelTransfer(String transferId) async {
+    final next = Map<String, TransferProgressModel>.from(state.activeTransfers)
+      ..remove(transferId);
+    state = state.copyWith(activeTransfers: next);
     try {
       await rust.cancelTransfer(transferId: transferId);
     } catch (e) {
-      notifyToast(_cleanErr(e));
+      notifyToast(_cleanErr(e), kind: 'error');
     }
   }
 
@@ -948,6 +989,26 @@ class EngineController extends StateNotifier<AppEngineState> {
     } catch (e) {
       notifyToast('Diagnostics failed: ${_cleanErr(e)}');
       return null;
+    }
+  }
+
+  Future<void> saveHotspotCredentials({
+    required String name,
+    required String password,
+  }) async {
+    try {
+      await PlatformBridge.instance.saveHotspotConfig(
+        name: name,
+        password: password,
+      );
+      if (state.hotspot?.active == true) {
+        await toggleLocalHotspot(false);
+        await toggleLocalHotspot(true);
+      } else {
+        notifyToast('Saved Offline Hotspot credentials', kind: 'success');
+      }
+    } catch (e) {
+      notifyToast('Could not save hotspot settings: ${_cleanErr(e)}', kind: 'error');
     }
   }
 
