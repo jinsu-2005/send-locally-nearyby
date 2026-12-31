@@ -1,0 +1,16 @@
+{
+  "name": "LocalShare Official Source",
+  "identifier": "org.localshare.source",
+  "subtitle": "Offline-first local file, folder, and text sharing",
+  "apps": [
+    {
+      "name": "LocalShare",
+      "bundleIdentifier": "org.localshare.app",
+      "developerName": "LocalShare Open Source",
+      "subtitle": "Ultra-fast offline LAN & Web Share utility",
+      "localizedDescription": "Transfer files, folders, links, and text at full LAN/hotspot Wi-Fi speed with zero internet, zero accounts, and persistent two-way sessions. Lean 1-App-ID build for SideStore & AltStore.",
+      "tintColor": "3B82F6",
+      "versions": []
+    }
+  ]
+}

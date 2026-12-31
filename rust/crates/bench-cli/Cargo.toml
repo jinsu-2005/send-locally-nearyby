@@ -1,0 +1,13 @@
+[package]
+name = "bench-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local loopback & LAN throughput benchmark CLI for LocalShare core-engine"
+
+[dependencies]
+anyhow = "1.0"
+core-engine = { path = "../core-engine" }
+core-protocol = { path = "../core-protocol" }
+tempfile = "3.19"
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "time"] }

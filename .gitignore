@@ -1,0 +1,49 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml
+
+# Rust
+/rust/target/
+**/*.rs.bk
+
+# Flutter / Dart
+/app/.dart_tool/
+/app/.flutter-plugins
+/app/.flutter-plugins-dependencies
+/app/.packages
+/app/build/
+/app/.pub-cache/
+/app/.pub/
+/app/android/.gradle/
+/app/android/local.properties
+/app/android/app/debug/
+/app/android/app/profile/
+/app/android/app/release/
+/app/ios/Pods/
+/app/ios/.symlinks/
+/app/ios/Flutter/ephemeral/
+/app/macos/Pods/
+/app/macos/Flutter/ephemeral/
+/app/linux/flutter/ephemeral/
+/app/windows/flutter/ephemeral/
+/app/windows/runner/generated_plugin_registrant.*
+
+# Secrets & local test artifacts
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+.env
+.env.*
+dist/
+*.ipa
+*.apk
+*.aab
+*.dmg
+*.AppImage
+*.deb

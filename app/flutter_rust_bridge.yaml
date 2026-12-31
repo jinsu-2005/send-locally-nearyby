@@ -1,0 +1,5 @@
+rust_input: crate::api
+rust_root: ../rust/crates/ffi-bridge/
+dart_output: lib/core/rust_bridge
+web: false
+type_64bit_int: false

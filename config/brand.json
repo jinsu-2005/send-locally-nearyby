@@ -1,0 +1,19 @@
+{
+  "appName": "LocalShare",
+  "slug": "localshare",
+  "tagline": "Offline local file & text sharing",
+  "orgDomain": "org.localshare",
+  "androidApplicationId": "org.localshare.app",
+  "appleBundleId": "org.localshare.app",
+  "appleAppGroupId": "group.org.localshare.app",
+  "linuxAppId": "org.localshare.app",
+  "windowsExeName": "localshare",
+  "mdnsServiceType": "_localshare._tcp",
+  "mdnsServiceTypeLocal": "_localshare._tcp.local.",
+  "defaultSaveFolderName": "LocalShare",
+  "defaultAppPort": 53317,
+  "defaultWebSharePort": 53318,
+  "protocolVersion": "1",
+  "githubRepo": "jinsu-2005/send-locally-nearyby",
+  "version": "0.1.0"
+}

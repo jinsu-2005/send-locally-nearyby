@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-protocol",
+    "crates/core-engine",
+    "crates/ffi-bridge",
+    "crates/bench-cli",
+]
+
+[profile.release]
+opt-level = 3
+strip = "symbols"
