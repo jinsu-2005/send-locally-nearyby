@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -46,7 +47,9 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "org.localshare.app/native_events"
         private const val REQ_HOTSPOT_PERM = 54521
         private const val REQ_NOTIF_PERM = 54522
+        private const val HOTSPOT_NOTIF_ID = 54529
         private const val ALERTS_CHANNEL_ID = "localshare_alerts"
+        private const val HOTSPOT_CHANNEL_ID = "localshare_hotspot"
     }
 
     private var alertNotifIdCounter = 60000
@@ -87,6 +90,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureAlertsNotificationChannel()
+        ensureHotspotNotificationChannel()
         handleShareIntent(intent)
     }
 
@@ -231,7 +235,12 @@ class MainActivity : FlutterActivity() {
                             hotspotReservation?.close()
                         } catch (_: Exception) {}
                         hotspotReservation = null
+                        cancelHotspotOngoingNotification()
                         result.success(true)
+                    }
+
+                    "openHotspotSettings" -> {
+                        result.success(openAndroidHotspotSettings())
                     }
 
                     "requestNotificationPermission" -> {
@@ -273,6 +282,91 @@ class MainActivity : FlutterActivity() {
             }
             nm.createNotificationChannel(channel)
         }
+    }
+
+    private fun ensureHotspotNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                HOTSPOT_CHANNEL_ID,
+                "Offline Hotspot",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Persistent status while LocalShare Offline Hotspot is active"
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showHotspotOngoingNotification(ssid: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            ensureHotspotNotificationChannel()
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                HOTSPOT_NOTIF_ID,
+                openIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, HOTSPOT_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
+            }
+            val notif = builder
+                .setContentTitle("Offline Hotspot Active")
+                .setContentText("$ssid · Tap to view QR or stop")
+                .setSmallIcon(R.drawable.ic_stat_localshare)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(HOTSPOT_NOTIF_ID, notif)
+        } catch (_: Exception) {}
+    }
+
+    private fun cancelHotspotOngoingNotification() {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.cancel(HOTSPOT_NOTIF_ID)
+        } catch (_: Exception) {}
+    }
+
+    private fun openAndroidHotspotSettings(): Boolean {
+        val candidates = listOf(
+            Intent(Intent.ACTION_MAIN).apply {
+                component = ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.TetherSettings"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("android.settings.TETHER_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
     }
 
     private fun requestAndroidNotificationPermission() {
@@ -373,6 +467,7 @@ class MainActivity : FlutterActivity() {
             hotspotReservation?.close()
         } catch (_: Exception) {}
         hotspotReservation = null
+        cancelHotspotOngoingNotification()
         bgExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -864,13 +959,27 @@ class MainActivity : FlutterActivity() {
             result.success(mapOf("active" to false, "ssid" to "", "passphrase" to "", "note" to "Wi-Fi unavailable"))
             return
         }
+        val disablesWifi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                !wm.isStaApConcurrencySupported
+            } catch (_: Exception) {
+                true
+            }
+        } else {
+            true
+        }
         try {
+            var activeReservation: WifiManager.LocalOnlyHotspotReservation? = null
             wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
-                    try {
-                        hotspotReservation?.close()
-                    } catch (_: Exception) {}
+                    activeReservation = reservation
+                    val previous = hotspotReservation
                     hotspotReservation = reservation
+                    if (previous != null && previous !== reservation) {
+                        try {
+                            previous.close()
+                        } catch (_: Exception) {}
+                    }
                     val ssid: String
                     val pass: String
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -883,8 +992,16 @@ class MainActivity : FlutterActivity() {
                         ssid = cfg?.SSID ?: "LocalShare"
                         pass = cfg?.preSharedKey ?: ""
                     }
+                    showHotspotOngoingNotification(ssid)
                     mainHandler.post {
-                        result.success(mapOf("active" to true, "ssid" to ssid, "passphrase" to pass))
+                        result.success(
+                            mapOf(
+                                "active" to true,
+                                "ssid" to ssid,
+                                "passphrase" to pass,
+                                "disablesWifi" to disablesWifi
+                            )
+                        )
                     }
                 }
 
@@ -902,7 +1019,11 @@ class MainActivity : FlutterActivity() {
                 }
 
                 override fun onStopped() {
-                    hotspotReservation = null
+                    if (hotspotReservation == null || hotspotReservation === activeReservation) {
+                        hotspotReservation = null
+                        cancelHotspotOngoingNotification()
+                        emitEvent(mapOf("type" to "hotspot_stopped"))
+                    }
                 }
             }, mainHandler)
         } catch (e: Exception) {
