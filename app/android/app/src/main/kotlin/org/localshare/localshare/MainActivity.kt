@@ -1,6 +1,10 @@
 package org.localshare.localshare
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -25,6 +29,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -40,7 +45,11 @@ class MainActivity : FlutterActivity() {
         private const val METHOD_CHANNEL = "org.localshare.app/native"
         private const val EVENT_CHANNEL = "org.localshare.app/native_events"
         private const val REQ_HOTSPOT_PERM = 54521
+        private const val REQ_NOTIF_PERM = 54522
+        private const val ALERTS_CHANNEL_ID = "localshare_alerts"
     }
+
+    private var alertNotifIdCounter = 60000
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newFixedThreadPool(2)
@@ -77,6 +86,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ensureAlertsNotificationChannel()
         handleShareIntent(intent)
     }
 
@@ -224,9 +234,136 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "requestNotificationPermission" -> {
+                        requestAndroidNotificationPermission()
+                        result.success(true)
+                    }
+
+                    "showNotification" -> {
+                        val title = call.argument<String>("title") ?: "LocalShare"
+                        val body = call.argument<String>("body") ?: ""
+                        postHeadsUpNotification(title, body)
+                        result.success(true)
+                    }
+
+                    "getDeviceAbis" -> {
+                        result.success(Build.SUPPORTED_ABIS.toList())
+                    }
+
+                    "installApk" -> {
+                        val apkPath = call.argument<String>("path") ?: ""
+                        result.success(triggerApkInstall(apkPath))
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun ensureAlertsNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                ALERTS_CHANNEL_ID,
+                "Incoming Requests & Transfers",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a nearby device requests to connect or sends files"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun requestAndroidNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_NOTIF_PERM
+                    )
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun postHeadsUpNotification(title: String, body: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            ensureAlertsNotificationChannel()
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(
+                this,
+                alertNotifIdCounter,
+                openIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, ALERTS_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
+            }
+            val notif = builder
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            alertNotifIdCounter += 1
+            nm.notify(alertNotifIdCounter, notif)
+        } catch (_: Exception) {}
+    }
+
+    private fun triggerApkInstall(apkPath: String): String {
+        if (apkPath.isEmpty()) return "missing_path"
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) return "file_not_found"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(permIntent)
+            } catch (_: Exception) {}
+            return "needs_install_permission"
+        }
+
+        return try {
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.localshare.updater",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(installIntent)
+            "ok"
+        } catch (e: Exception) {
+            "error:${e.message ?: "install_failed"}"
+        }
     }
 
     override fun onDestroy() {
