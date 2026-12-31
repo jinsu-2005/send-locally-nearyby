@@ -1,11 +1,12 @@
-# LocalShare *(Working Codename — Final Name TBD)*
+# LocalShare
 
-Free, open-source, **100% offline-first** local file, folder, link, and text sharing utility for **Android, iOS, Windows, Linux, and macOS** — plus an embedded zero-install **two-way Web Share** bridge for any browser.
+Free, open-source, **100% offline-first** local file, folder, app, link, and text sharing utility for **Android, iOS, Windows, Linux, and macOS** — plus an embedded zero-install **Web Share** browser bridge.
 
 ## Highlights
 * **100% Offline LAN & Hotspot Speed:** Rust core (`axum` + `hyper` 1.x HTTP/1.1 + TLS 1.3 + `spawn_blocking` 512 KiB streaming + single-pass `blake3`). Zero internet, zero cloud, zero accounts.
 * **Persistent Two-Way Live Sessions:** Once two devices connect (or a browser joins Web Share), the authenticated session stays intact so both users can toss files, folders, and text back and forth repeatedly without re-discovering or re-approving.
-* **Zero-Install Bidirectional Web Share:** Embedded `< 25 KB` vanilla HTML/CSS/JS served directly from the binary over local Wi-Fi/hotspot with rate-limited 4-digit PIN, live `MB/s` streaming uploads, and zero-temp-disk ZIP64 `STORE` folder downloads.
+* **Zero-Install Web Share:** Embedded `< 55 KB` vanilla HTML/CSS/JS served directly from the binary over local Wi-Fi/hotspot with 4-digit PIN, session persistence across refresh, live `MB/s` streaming uploads, reliable multi-GB downloads, and zero-temp-disk ZIP64 `STORE` folder downloads.
+* **Multi-Device & Offline Hotspot:** Connect multiple phones, laptops, or browsers simultaneously, broadcast files to all connected devices, or spin up a direct Offline Hotspot when there is no Wi-Fi router around.
 * **Smart Auto-Categorized Saving:** Defaults to `Downloads/<AppName>/{Images, Videos, Audio, Documents, Archives, Apps, Other}/` (customizable in Settings), while keeping full folder transfers intact under `Folders/<FolderName>/`.
 * **1-File Rebranding:** Edit `config/brand.json` and run `python scripts/sync_brand.py` to rename the app across Rust & Dart cleanly before launch.
 
