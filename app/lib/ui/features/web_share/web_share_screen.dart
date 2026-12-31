@@ -212,7 +212,8 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
     final adapters = st.adapters.where((a) => !a.isLoopback).toList();
     final effectiveBindIp = _selectedAdapterIp ?? ws.bindIp;
     final qrUrl = ws.requirePin ? '${ws.url}?pin=${ws.pin}' : ws.url;
-    final isWide = MediaQuery.of(context).size.width >= 760;
+    final size = MediaQuery.of(context).size;
+    final isWide = size.width >= 760 && size.height >= 520;
 
     final hasGuests = ws.connectedClients.isNotEmpty;
     final showQrCard = ws.running && (!hasGuests || _manualExpandQr);
@@ -267,7 +268,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                                         ? 'Off'
                                         : hasGuests
                                             ? '${ws.connectedClients.length} Connected'
-                                            : 'Waiting',
+                                            : 'Live',
                                     color: ws.running ? p.emerald : p.muted,
                                   ),
                                 ],
@@ -276,8 +277,8 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                               Text(
                                 ws.running
                                     ? (hasGuests
-                                        ? 'Browser connected — send & receive files or links'
-                                        : 'Scan QR or open URL in any browser')
+                                        ? 'Send & receive files or links below'
+                                        : 'Scan QR or open the address in any browser')
                                     : 'Share with any browser — no app install needed',
                                 style: TextStyle(fontSize: 12, color: p.muted),
                               ),
@@ -570,13 +571,6 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                                   ],
                                 ),
                               ],
-                              const SizedBox(height: 12),
-                              StatusDotPill(
-                                label: ws.requirePin
-                                    ? 'Private Local Wi-Fi · PIN Protected'
-                                    : 'Private Local Wi-Fi · Direct Access',
-                                color: p.cyan,
-                              ),
                             ],
                           );
 
