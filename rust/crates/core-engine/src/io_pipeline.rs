@@ -137,28 +137,49 @@ pub fn spawn_file_reader(
     mpsc::Receiver<std::io::Result<Bytes>>,
     tokio::task::JoinHandle<Result<StreamOutcome>>,
 ) {
+    spawn_file_reader_opts(source, start_offset, control, on_progress, true)
+}
+
+/// Same as `spawn_file_reader`, with `compute_hash = false` for plain browser HTTP downloads
+/// (enables instant Range seeks on multi-GB videos with zero wasted CPU hashing).
+pub fn spawn_file_reader_opts(
+    source: FileSource,
+    start_offset: u64,
+    control: TransferControl,
+    on_progress: Option<ProgressCallback>,
+    compute_hash: bool,
+) -> (
+    mpsc::Receiver<std::io::Result<Bytes>>,
+    tokio::task::JoinHandle<Result<StreamOutcome>>,
+) {
     let (tx, rx) = mpsc::channel::<std::io::Result<Bytes>>(CHANNEL_DEPTH);
 
     let handle = tokio::task::spawn_blocking(move || -> Result<StreamOutcome> {
         let mut file = source.open_std_file()?;
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = if compute_hash {
+            Some(blake3::Hasher::new())
+        } else {
+            None
+        };
 
-        // If resuming from a non-zero offset, hash the already-sent prefix sequentially
-        // so the final BLAKE3 matches the complete file hash.
+        // If resuming with BLAKE3 verification, hash the already-sent prefix sequentially;
+        // for browser Range seeks (`compute_hash == false`), seek instantaneously in O(1)!
         if start_offset > 0 {
-            let mut prefix_rem = start_offset;
-            let mut tmp = vec![0u8; STREAM_CHUNK_SIZE];
-            while prefix_rem > 0 {
-                if control.is_cancelled() {
-                    return Err(anyhow!("transfer cancelled"));
+            if let Some(ref mut h) = hasher {
+                let mut prefix_rem = start_offset;
+                let mut tmp = vec![0u8; STREAM_CHUNK_SIZE];
+                while prefix_rem > 0 {
+                    if control.is_cancelled() {
+                        return Err(anyhow!("transfer cancelled"));
+                    }
+                    let to_read = (prefix_rem as usize).min(tmp.len());
+                    let n = file.read(&mut tmp[..to_read])?;
+                    if n == 0 {
+                        break;
+                    }
+                    h.update(&tmp[..n]);
+                    prefix_rem -= n as u64;
                 }
-                let to_read = (prefix_rem as usize).min(tmp.len());
-                let n = file.read(&mut tmp[..to_read])?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&tmp[..n]);
-                prefix_rem -= n as u64;
             }
             file.seek(SeekFrom::Start(start_offset))?;
         }
@@ -179,7 +200,9 @@ pub fn spawn_file_reader(
                 break;
             }
             buf.truncate(n);
-            hasher.update(&buf);
+            if let Some(ref mut h) = hasher {
+                h.update(&buf);
+            }
             let frozen = buf.freeze();
 
             if tx.blocking_send(Ok(frozen)).is_err() {
@@ -205,7 +228,9 @@ pub fn spawn_file_reader(
         Ok(StreamOutcome {
             bytes_processed: bytes_sent_this_run,
             total_bytes_including_offset: start_offset + bytes_sent_this_run,
-            blake3_hex: hasher.finalize().to_hex().to_string(),
+            blake3_hex: hasher
+                .map(|h| h.finalize().to_hex().to_string())
+                .unwrap_or_default(),
         })
     });
 

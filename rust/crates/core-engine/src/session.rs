@@ -362,16 +362,29 @@ impl SessionRegistry {
     }
 
     pub fn add_web_shared_files(&self, files: Vec<OfferedLocalFile>, host_alias: &str) {
+        let mut added = Vec::new();
         {
             let mut global = self.web_shared_files.write().unwrap();
-            for f in &files {
-                global.insert(f.meta.file_id.clone(), f.clone());
+            for f in files {
+                // Deduplicate identical file re-picks so Shared Stream stays clean!
+                let already = global.values().any(|existing| {
+                    existing.meta.name == f.meta.name
+                        && existing.meta.relative_path == f.meta.relative_path
+                        && existing.meta.size_bytes == f.meta.size_bytes
+                });
+                if !already {
+                    global.insert(f.meta.file_id.clone(), f.clone());
+                    added.push(f);
+                }
             }
+        }
+        if added.is_empty() {
+            return;
         }
         // Push immediately over SSE to every connected browser!
         let mut map = self.sessions.write().unwrap();
         for sess in map.values_mut().filter(|s| s.is_web_client) {
-            for f in &files {
+            for f in &added {
                 sess.offered_files
                     .insert(f.meta.file_id.clone(), f.clone());
                 let _ = sess.sse_tx.send(SessionSseEvent::ItemOffered {

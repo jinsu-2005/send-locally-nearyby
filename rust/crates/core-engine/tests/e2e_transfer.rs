@@ -204,12 +204,19 @@ async fn e2e_web_share_pin_rate_limit_upload_and_zip64_download() {
     assert!(web.running);
     assert_eq!(web.mode, WebShareMode::TwoWay);
 
-    // Share two files from host on Web Share
+    // Share three files from host on Web Share — including an emoji + CJK filename!
     let f1 = src_dir.path().join("readme.txt");
     let f2 = src_dir.path().join("track.mp3");
+    let f3 = src_dir
+        .path()
+        .join("🦇 Reincarnated as the Witch -S8《我转职成天灾魔女了》.mp4");
     std::fs::write(&f1, b"hello web guest").unwrap();
     std::fs::write(&f2, vec![0x77u8; 4096]).unwrap();
-    host.share_paths_on_web(vec![f1, f2]).unwrap();
+    std::fs::write(&f3, b"MP4-UNICODE-VIDEO-OK").unwrap();
+    host.share_paths_on_web(vec![f1, f2, f3.clone()]).unwrap();
+    // Re-sharing the same file should deduplicate instead of duplicating in stream!
+    host.share_paths_on_web(vec![f3]).unwrap();
+    assert_eq!(host.web_share_snapshot().shared_files.len(), 3);
 
     // Helper HTTP/1.1 raw request to plain-HTTP Web Share port
     async fn http_req(
@@ -317,7 +324,27 @@ async fn e2e_web_share_pin_rate_limit_upload_and_zip64_download() {
     let saved_zip = host_dir.path().join("save").join("Archives").join("backup.zip");
     assert_eq!(std::fs::read(&saved_zip).unwrap(), payload);
 
-    // 4. Guest downloads "Download All" streaming ZIP64 STORE archive
+    // 4a. Guest downloads the emoji + CJK filename video directly -> must return 200 OK (no InvalidHeaderValue 500!)
+    let unicode_fid = host
+        .web_share_snapshot()
+        .shared_files
+        .iter()
+        .find(|f| f.name.ends_with(".mp4"))
+        .unwrap()
+        .file_id
+        .clone();
+    let (st, video_bytes) = http_req(
+        web.port,
+        Method::GET,
+        &format!("/api/v1/sessions/{sid}/files/{unicode_fid}"),
+        Some(&token),
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(video_bytes, b"MP4-UNICODE-VIDEO-OK");
+
+    // 4b. Guest downloads "Download All" streaming ZIP64 STORE archive
     let (st, zip_bytes) = http_req(
         web.port,
         Method::GET,

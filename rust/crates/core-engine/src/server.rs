@@ -41,7 +41,8 @@ use core_protocol::zip_stream::Zip64StoreWriter;
 use crate::config::EngineConfig;
 use crate::crypto::DeviceTlsIdentity;
 use crate::io_pipeline::{
-    available_disk_bytes, spawn_file_reader, spawn_file_writer, TransferControl, STREAM_CHUNK_SIZE,
+    available_disk_bytes, spawn_file_reader_opts, spawn_file_writer, TransferControl,
+    STREAM_CHUNK_SIZE,
 };
 use crate::network::{bind_tuned_listener, tune_accepted_stream};
 use crate::session::{
@@ -1175,11 +1176,12 @@ async fn handle_file_download(
         });
     });
 
-    let (rx, handle) = spawn_file_reader(
+    let (rx, handle) = spawn_file_reader_opts(
         offered.source.clone(),
         start_offset,
         control,
         Some(progress_cb),
+        !is_web,
     );
     let sessions_cleanup = ctx.sessions.clone();
     let tid_cleanup = transfer_id.clone();
@@ -1189,11 +1191,10 @@ async fn handle_file_download(
     });
 
     let body = Body::from_stream(ReceiverStream::new(rx));
+    let ascii_name = ascii_fallback_filename(&offered.meta.name);
     let encoded_name = utf8_percent_encode(&offered.meta.name, NON_ALPHANUMERIC).to_string();
     let disposition = format!(
-        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-        offered.meta.name.replace('"', "_"),
-        encoded_name
+        "attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}"
     );
 
     let mut resp_builder = Response::builder()
@@ -1402,6 +1403,26 @@ async fn handle_session_leave(
     headers: HeaderMap,
 ) -> Response {
     handle_session_disconnect(State(ctx), AxumPath(sid), Query(q), headers).await
+}
+
+fn ascii_fallback_filename(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut last_under = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')') {
+            out.push(c);
+            last_under = c == '_';
+        } else if !last_under {
+            out.push('_');
+            last_under = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c: char| c == ' ' || c == '_' || c == '.');
+    if trimmed.is_empty() {
+        "download".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn parse_range_start(header_val: &str) -> Option<u64> {
