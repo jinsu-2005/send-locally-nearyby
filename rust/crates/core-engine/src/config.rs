@@ -29,7 +29,7 @@ impl EngineConfig {
             data_dir,
             save_dir,
             organize_by_type: true,
-            receive_mode: ReceiveMode::Ask,
+            receive_mode: ReceiveMode::AutoSave,
             app_port: DEFAULT_APP_PORT,
             web_share_port: DEFAULT_WEB_SHARE_PORT,
             web_share_mode: WebShareMode::TwoWay,
