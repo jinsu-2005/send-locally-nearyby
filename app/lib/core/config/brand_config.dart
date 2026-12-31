@@ -21,5 +21,5 @@ class BrandConfig {
   static const String githubRepo = 'jinsu-2005/send-locally-nearyby';
   static const String websiteUrl = 'https://github.com/jinsu-2005/send-locally-nearyby';
   static const String msStoreProductId = '';
-  static const String version = '0.3.0';
+  static const String version = '0.4.0';
 }
