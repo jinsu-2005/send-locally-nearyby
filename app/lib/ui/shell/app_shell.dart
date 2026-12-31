@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,22 +5,22 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/config/brand_config.dart';
+import '../../core/models/engine_models.dart';
 import '../../core/state/engine_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../features/history/history_screen.dart';
-import '../features/receive/receive_screen.dart';
-import '../features/send/send_screen.dart';
+import '../features/home/home_screen.dart';
 import '../features/session/live_session_sheet.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/web_share/web_share_screen.dart';
 import '../shared/common_widgets.dart';
+import '../shared/connect_hub_sheet.dart';
 
-/// Tracks the currently visible tab index so off-tab screens pause looping animations (0% idle GPU/RAM waste).
 final activeTabIndexProvider = StateProvider<int>((ref) => 0);
 
 GoRouter createAppRouter() {
   return GoRouter(
-    initialLocation: '/receive',
+    initialLocation: '/home',
     routes: [
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
@@ -32,16 +30,8 @@ GoRouter createAppRouter() {
           StatefulShellBranch(
             routes: [
               GoRoute(
-                path: '/receive',
-                builder: (_, _) => const ReceiveScreen(),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: [
-              GoRoute(
-                path: '/send',
-                builder: (_, _) => const SendScreen(),
+                path: '/home',
+                builder: (_, _) => const HomeScreen(),
               ),
             ],
           ),
@@ -71,87 +61,23 @@ GoRouter createAppRouter() {
           ),
         ],
       ),
-      // Dedicated pushed mobile Settings route with a true Back button (never breaks bottom dock state!)
-      GoRoute(
-        path: '/settings-page',
-        pageBuilder: (context, state) => CustomTransitionPage<void>(
-          key: state.pageKey,
-          transitionDuration: const Duration(milliseconds: 240),
-          reverseTransitionDuration: const Duration(milliseconds: 200),
-          child: const _MobileSettingsPage(),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
-            return FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0.05, 0),
-                  end: Offset.zero,
-                ).animate(curved),
-                child: child,
-              ),
-            );
-          },
-        ),
-      ),
     ],
   );
 }
 
-class _MobileSettingsPage extends StatelessWidget {
-  const _MobileSettingsPage();
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      extendBodyBehindAppBar: false,
-      body: PrismBackdrop(
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 6, 16, 4),
-                child: Row(
-                  children: [
-                    IconButton(
-                      tooltip: 'Back',
-                      onPressed: () => context.pop(),
-                      icon: const Icon(LucideIcons.arrowLeft, size: 21),
-                    ),
-                    const SizedBox(width: 4),
-                    const Text(
-                      'Settings',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.4,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Expanded(child: SettingsScreen()),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _NavSpec {
-  const _NavSpec(this.label, this.icon, this.accentKind);
+  const _NavSpec(this.label, this.shortLabel, this.icon, this.accentKind);
   final String label;
+  final String shortLabel;
   final IconData icon;
   final String accentKind;
 }
 
 const _navItems = [
-  _NavSpec('Receive', LucideIcons.arrowDownToLine, 'emerald'),
-  _NavSpec('Send', LucideIcons.arrowUpFromLine, 'primary'),
-  _NavSpec('Web Share', LucideIcons.globe, 'cyan'),
-  _NavSpec('History', LucideIcons.clock, 'violet'),
-  _NavSpec('Settings', LucideIcons.settings, 'primary'),
+  _NavSpec('Home', 'Home', LucideIcons.radar, 'emerald'),
+  _NavSpec('Web Share', 'Web', LucideIcons.globe, 'cyan'),
+  _NavSpec('History', 'History', LucideIcons.clock, 'violet'),
+  _NavSpec('Settings', 'Settings', LucideIcons.settings, 'primary'),
 ];
 
 class AppShell extends ConsumerStatefulWidget {
@@ -187,20 +113,55 @@ class _AppShellState extends ConsumerState<AppShell> {
     widget.navigationShell.goBranch(i);
   }
 
+  void _openConnectHub({int initialTab = 0}) {
+    HapticFeedback.mediumImpact();
+    openConnectHubSheet(
+      context,
+      initialTab: initialTab,
+      onConnectPeer: (ip, port, fp) async {
+        final st = ref.read(engineControllerProvider);
+        final staged = List<String>.from(st.stagedPaths);
+        final sess = await ref.read(engineControllerProvider.notifier).connectToPeer(
+              ip: ip,
+              port: port,
+              pinnedFingerprint: fp,
+              initialPaths: staged,
+            );
+        if (sess != null && staged.isNotEmpty) {
+          ref.read(engineControllerProvider.notifier).clearStagedPaths();
+        }
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final st = ref.watch(engineControllerProvider);
     final idx = widget.navigationShell.currentIndex;
 
-    // Keep activeTabIndexProvider synchronized with GoRouter branch index
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ref.read(activeTabIndexProvider) != idx) {
         ref.read(activeTabIndexProvider.notifier).state = idx;
       }
     });
 
-    // Show concise toast messages emitted by Rust/controller
+    // Automatically open Full-Screen Two-Way Share Room on BOTH devices upon connection!
+    ref.listen<String?>(
+      engineControllerProvider.select((s) => s.autoOpenSessionId),
+      (prev, next) {
+        if (next != null && next.isNotEmpty) {
+          ref.read(engineControllerProvider.notifier).consumeAutoOpenSession();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              openLiveSessionRoom(context, next);
+            }
+          });
+        }
+      },
+    );
+
+    // Show concise floating toast notifications emitted by Rust/controller
     ref.listen<String?>(
       engineControllerProvider.select((s) => s.toastMessage),
       (prev, next) {
@@ -211,7 +172,7 @@ class _AppShellState extends ConsumerState<AppShell> {
               SnackBar(
                 content: Text(next),
                 behavior: SnackBarBehavior.floating,
-                margin: const EdgeInsets.fromLTRB(16, 0, 16, 92),
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 94),
                 duration: const Duration(seconds: 2),
               ),
             );
@@ -267,9 +228,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                         PrismGradientButton(
                           label: 'Retry Startup',
                           icon: LucideIcons.refreshCw,
-                          onPressed: () => ref
-                              .read(engineControllerProvider.notifier)
-                              .bootstrap(),
+                          onPressed: () =>
+                              ref.read(engineControllerProvider.notifier).bootstrap(),
                         ),
                       ],
                     ),
@@ -288,247 +248,307 @@ class _AppShellState extends ConsumerState<AppShell> {
                 ],
               );
 
-    // ---------------- Desktop Glass Sidebar Shell ----------------
+    // ---------------- Desktop Left Glass Sidebar Shell ----------------
     if (isDesktopLayout) {
       return Scaffold(
         body: PrismBackdrop(
-          child: Row(
+          child: Stack(
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                width: _sidebarExpanded ? 248 : 74,
-                decoration: BoxDecoration(
-                  color: p.glass,
-                  border: Border(
-                    right: BorderSide(
-                      color: p.isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : p.border,
-                    ),
-                  ),
-                ),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          _sidebarExpanded ? 14 : 10,
-                          12,
-                          8,
-                          10,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: _sidebarExpanded
-                              ? MainAxisAlignment.start
-                              : MainAxisAlignment.center,
-                          children: [
-                            const BrandLogoMark(size: 30),
-                            if (_sidebarExpanded) ...[
-                              const SizedBox(width: 11),
-                              Expanded(
-                                child: Text(
-                                  BrandConfig.appName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.3,
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 16,
-                                tooltip: 'Collapse',
-                                onPressed: () => setState(
-                                  () => _sidebarExpanded = false,
-                                ),
-                                icon: Icon(LucideIcons.panelLeftClose, color: p.muted),
-                              ),
-                            ],
-                          ],
+              Row(
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    width: _sidebarExpanded ? 248 : 76,
+                    decoration: BoxDecoration(
+                      color: p.glass,
+                      border: Border(
+                        right: BorderSide(
+                          color: p.isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : p.border,
                         ),
                       ),
-                      if (!_sidebarExpanded)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: IconButton(
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 16,
-                            tooltip: 'Expand',
-                            onPressed: () => setState(() => _sidebarExpanded = true),
-                            icon: Icon(LucideIcons.panelLeftOpen, color: p.muted),
-                          ),
-                        ),
-                      Expanded(
-                        child: ListView.builder(
-                          padding: const EdgeInsets.symmetric(horizontal: 11),
-                          itemCount: _navItems.length,
-                          itemBuilder: (_, i) {
-                            final item = _navItems[i];
-                            final selected = i == idx;
-                            final accent = _navAccent(i, p);
-                            final dotColor = i == 0 && st.pendingRequest != null
-                                ? p.amber
-                                : i == 2 && st.webShare.running
-                                    ? p.emerald
-                                    : i == 3 && st.activeTransfers.isNotEmpty
-                                        ? p.cyan
-                                        : null;
-
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(13),
-                                onTap: () => _selectBranch(i),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 200),
-                                  curve: Curves.easeOutCubic,
-                                  height: 44,
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: _sidebarExpanded ? 12 : 0,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: selected
-                                        ? LinearGradient(
-                                            colors: [
-                                              accent.withValues(alpha: p.isDark ? 0.24 : 0.16),
-                                              accent.withValues(alpha: p.isDark ? 0.08 : 0.05),
-                                            ],
-                                          )
-                                        : null,
-                                    borderRadius: BorderRadius.circular(13),
-                                    border: Border.all(
-                                      color: selected
-                                          ? accent.withValues(alpha: 0.4)
-                                          : Colors.transparent,
+                    ),
+                    child: SafeArea(
+                      child: Column(
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              _sidebarExpanded ? 14 : 10,
+                              12,
+                              8,
+                              10,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: _sidebarExpanded
+                                  ? MainAxisAlignment.start
+                                  : MainAxisAlignment.center,
+                              children: [
+                                const BrandLogoMark(size: 30),
+                                if (_sidebarExpanded) ...[
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Text(
+                                      BrandConfig.appName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -0.3,
+                                      ),
                                     ),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment: _sidebarExpanded
-                                        ? MainAxisAlignment.start
-                                        : MainAxisAlignment.center,
-                                    children: [
-                                      Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          Icon(
-                                            item.icon,
-                                            size: 19,
-                                            color: selected ? accent : p.muted,
-                                          ),
-                                          if (dotColor != null && !_sidebarExpanded)
-                                            Positioned(
-                                              right: -3,
-                                              top: -3,
-                                              child: _LivePulseDot(color: dotColor),
-                                            ),
-                                        ],
-                                      ),
-                                      if (_sidebarExpanded) ...[
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Text(
-                                            item.label,
-                                            style: TextStyle(
-                                              fontSize: 13.5,
-                                              fontWeight: selected
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: selected ? p.text : p.muted,
-                                            ),
-                                          ),
-                                        ),
-                                        if (dotColor != null)
-                                          _LivePulseDot(color: dotColor),
-                                      ],
-                                    ],
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    iconSize: 16,
+                                    tooltip: 'Collapse',
+                                    onPressed: () =>
+                                        setState(() => _sidebarExpanded = false),
+                                    icon: Icon(LucideIcons.panelLeftClose, color: p.muted),
                                   ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                      // Bottom desktop LAN IP & theme toggle
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: _sidebarExpanded ? 10 : 0,
-                            vertical: 8,
+                                ],
+                              ],
+                            ),
                           ),
-                          decoration: BoxDecoration(
-                            color: p.surfaceAlt.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(13),
-                            border: Border.all(color: p.border.withValues(alpha: 0.7)),
-                          ),
-                          child: Row(
-                            mainAxisAlignment: _sidebarExpanded
-                                ? MainAxisAlignment.spaceBetween
-                                : MainAxisAlignment.center,
-                            children: [
-                              if (_sidebarExpanded)
-                                Expanded(
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(
-                                          color: st.hasLanConnection ? p.emerald : p.amber,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 7),
-                                      Expanded(
-                                        child: Text(
-                                          st.hasLanConnection ? st.primaryIp : 'Offline',
-                                          style: AppTheme.mono(size: 11.5, color: p.muted),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              IconButton(
+                          if (!_sidebarExpanded)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: IconButton(
                                 visualDensity: VisualDensity.compact,
                                 iconSize: 16,
-                                tooltip: 'Toggle Theme',
-                                onPressed: () {
-                                  final next = st.themeMode == ThemeMode.dark
-                                      ? ThemeMode.light
-                                      : ThemeMode.dark;
-                                  ref
-                                      .read(engineControllerProvider.notifier)
-                                      .setThemeMode(next);
-                                },
-                                icon: Icon(
-                                  st.themeMode == ThemeMode.dark
-                                      ? LucideIcons.sun
-                                      : LucideIcons.moon,
-                                  color: p.muted,
-                                ),
+                                tooltip: 'Expand',
+                                onPressed: () =>
+                                    setState(() => _sidebarExpanded = true),
+                                icon: Icon(LucideIcons.panelLeftOpen, color: p.muted),
                               ),
-                            ],
+                            ),
+
+                          // Prominent Connect-First CTA Button at Top of Sidebar
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              _sidebarExpanded ? 12 : 12,
+                              2,
+                              _sidebarExpanded ? 12 : 12,
+                              12,
+                            ),
+                            child: _sidebarExpanded
+                                ? PrismGradientButton(
+                                    label: 'Quick Connect',
+                                    icon: LucideIcons.qrCode,
+                                    onPressed: () => _openConnectHub(initialTab: 0),
+                                  )
+                                : Tooltip(
+                                    message: 'Quick Connect',
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(14),
+                                      onTap: () => _openConnectHub(initialTab: 0),
+                                      child: Container(
+                                        width: 48,
+                                        height: 44,
+                                        decoration: BoxDecoration(
+                                          gradient: p.prismGradient,
+                                          borderRadius: BorderRadius.circular(14),
+                                        ),
+                                        child: const Icon(
+                                          LucideIcons.qrCode,
+                                          color: Colors.white,
+                                          size: 19,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                           ),
-                        ),
+
+                          Expanded(
+                            child: ListView.builder(
+                              padding: const EdgeInsets.symmetric(horizontal: 11),
+                              itemCount: _navItems.length,
+                              itemBuilder: (_, i) {
+                                final item = _navItems[i];
+                                final selected = i == idx;
+                                final accent = _navAccent(i, p);
+                                final dotColor = i == 0 && st.appSessions.isNotEmpty
+                                    ? p.emerald
+                                    : i == 1 && st.webShare.running
+                                        ? p.emerald
+                                        : i == 2 && st.activeTransfers.isNotEmpty
+                                            ? p.cyan
+                                            : null;
+
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 5),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(13),
+                                    onTap: () => _selectBranch(i),
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 180),
+                                      curve: Curves.easeOutCubic,
+                                      height: 44,
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: _sidebarExpanded ? 12 : 0,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        gradient: selected
+                                            ? LinearGradient(
+                                                colors: [
+                                                  accent.withValues(
+                                                      alpha: p.isDark ? 0.24 : 0.16),
+                                                  accent.withValues(
+                                                      alpha: p.isDark ? 0.08 : 0.05),
+                                                ],
+                                              )
+                                            : null,
+                                        borderRadius: BorderRadius.circular(13),
+                                        border: Border.all(
+                                          color: selected
+                                              ? accent.withValues(alpha: 0.4)
+                                              : Colors.transparent,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment: _sidebarExpanded
+                                            ? MainAxisAlignment.start
+                                            : MainAxisAlignment.center,
+                                        children: [
+                                          Stack(
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              Icon(
+                                                item.icon,
+                                                size: 19,
+                                                color: selected ? accent : p.muted,
+                                              ),
+                                              if (dotColor != null && !_sidebarExpanded)
+                                                Positioned(
+                                                  right: -3,
+                                                  top: -3,
+                                                  child: _LiveDot(color: dotColor),
+                                                ),
+                                            ],
+                                          ),
+                                          if (_sidebarExpanded) ...[
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Text(
+                                                item.label,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: selected
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: selected ? p.text : p.muted,
+                                                ),
+                                              ),
+                                            ),
+                                            if (dotColor != null)
+                                              _LiveDot(color: dotColor),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+
+                          // Bottom LAN IP + Theme toggle
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: _sidebarExpanded ? 10 : 0,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.surfaceAlt.withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(13),
+                                border: Border.all(color: p.border.withValues(alpha: 0.7)),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: _sidebarExpanded
+                                    ? MainAxisAlignment.spaceBetween
+                                    : MainAxisAlignment.center,
+                                children: [
+                                  if (_sidebarExpanded)
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 7,
+                                            height: 7,
+                                            decoration: BoxDecoration(
+                                              color: st.hasLanConnection
+                                                  ? p.emerald
+                                                  : p.amber,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 7),
+                                          Expanded(
+                                            child: Text(
+                                              st.hasLanConnection
+                                                  ? st.primaryIp
+                                                  : 'Offline',
+                                              style: AppTheme.mono(
+                                                  size: 11.5, color: p.muted),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    iconSize: 16,
+                                    tooltip: 'Toggle Theme',
+                                    onPressed: () {
+                                      final next = st.themeMode == ThemeMode.dark
+                                          ? ThemeMode.light
+                                          : ThemeMode.dark;
+                                      ref
+                                          .read(engineControllerProvider.notifier)
+                                          .setThemeMode(next);
+                                    },
+                                    icon: Icon(
+                                      st.themeMode == ThemeMode.dark
+                                          ? LucideIcons.sun
+                                          : LucideIcons.moon,
+                                      color: p.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                  Expanded(child: bodyContent),
+                ],
               ),
-              Expanded(child: bodyContent),
+
+              // Global Incoming Connection Overlay (Visible over ANY desktop tab!)
+              if (st.pendingRequest != null)
+                _GlobalIncomingRequestOverlay(
+                  request: st.pendingRequest!,
+                  onAccept: () => ref
+                      .read(engineControllerProvider.notifier)
+                      .respondToIncoming(st.pendingRequest!.sessionId, true),
+                  onDecline: () => ref
+                      .read(engineControllerProvider.notifier)
+                      .respondToIncoming(st.pendingRequest!.sessionId, false),
+                ),
             ],
           ),
         ),
       );
     }
 
-    // ---------------- Mobile Floating Frosted Glass Pill Dock Shell ----------------
-    final mobileTabIndex = idx < 4 ? idx : 0;
+    // ---------------- Mobile Zero-Blur Floating Prism Dock Shell ----------------
     final bottomSafe = MediaQuery.of(context).padding.bottom;
 
     return Scaffold(
@@ -540,15 +560,15 @@ class _AppShellState extends ConsumerState<AppShell> {
               bottom: false,
               child: Column(
                 children: [
-                  // Sleek minimal mobile top header
+                  // Minimal Mobile Header
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 10, 12, 6),
+                    padding: const EdgeInsets.fromLTRB(18, 10, 12, 6),
                     child: Row(
                       children: [
                         const BrandLogoMark(size: 28),
                         const SizedBox(width: 10),
                         Text(
-                          _navItems[mobileTabIndex].label,
+                          _navItems[idx.clamp(0, _navItems.length - 1)].label,
                           style: const TextStyle(
                             fontSize: 21,
                             fontWeight: FontWeight.w800,
@@ -568,11 +588,16 @@ class _AppShellState extends ConsumerState<AppShell> {
                             borderRadius: BorderRadius.circular(13),
                             onTap: () {
                               HapticFeedback.selectionClick();
-                              context.push('/settings-page');
+                              final next = st.themeMode == ThemeMode.dark
+                                  ? ThemeMode.light
+                                  : ThemeMode.dark;
+                              ref
+                                  .read(engineControllerProvider.notifier)
+                                  .setThemeMode(next);
                             },
                             child: Container(
-                              width: 40,
-                              height: 40,
+                              width: 38,
+                              height: 38,
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(13),
                                 border: Border.all(
@@ -581,7 +606,13 @@ class _AppShellState extends ConsumerState<AppShell> {
                                       : p.border,
                                 ),
                               ),
-                              child: Icon(LucideIcons.settings, size: 19, color: p.text),
+                              child: Icon(
+                                st.themeMode == ThemeMode.dark
+                                    ? LucideIcons.sun
+                                    : LucideIcons.moon,
+                                size: 18,
+                                color: p.text,
+                              ),
                             ),
                           ),
                         ),
@@ -596,25 +627,38 @@ class _AppShellState extends ConsumerState<AppShell> {
             // Floating Two-Way Connected Room pill (visible above dock across any tab!)
             if (st.appSessions.isNotEmpty)
               Positioned(
-                left: 16,
-                right: 16,
-                bottom: bottomSafe + 86,
+                left: 14,
+                right: 14,
+                bottom: bottomSafe + 90,
                 child: LiveSessionBanner(sessions: st.appSessions),
               ),
 
-            // Signature Floating Frosted Glass Pill Dock
+            // Symmetrical 2-1-2 Zero-Blur Floating Prism Dock with Elevated Center Connect Button
             Positioned(
-              left: 16,
-              right: 16,
+              left: 14,
+              right: 14,
               bottom: bottomSafe + 12,
-              child: _FloatingGlassPillDock(
-                selectedIndex: mobileTabIndex,
+              child: _ConnectFirstFloatingDock(
+                selectedIndex: idx,
                 onSelected: _selectBranch,
-                pendingIncoming: st.pendingRequest != null,
+                onTapConnect: () => _openConnectHub(initialTab: 0),
+                hasActiveSession: st.appSessions.isNotEmpty,
                 webShareRunning: st.webShare.running,
                 hasActiveTransfer: st.activeTransfers.isNotEmpty,
               ),
             ),
+
+            // Global Incoming Connection Overlay (Visible over ANY mobile tab!)
+            if (st.pendingRequest != null)
+              _GlobalIncomingRequestOverlay(
+                request: st.pendingRequest!,
+                onAccept: () => ref
+                    .read(engineControllerProvider.notifier)
+                    .respondToIncoming(st.pendingRequest!.sessionId, true),
+                onDecline: () => ref
+                    .read(engineControllerProvider.notifier)
+                    .respondToIncoming(st.pendingRequest!.sessionId, false),
+              ),
           ],
         ),
       ),
@@ -622,18 +666,22 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 }
 
-class _FloatingGlassPillDock extends StatelessWidget {
-  const _FloatingGlassPillDock({
+/// Zero-BackdropFilter Frosted Prism Glass Floating Dock (0% blur overhead, 120 FPS smooth!)
+/// Layout: `Home` · `Web` · **[Glowing Center `Connect` Orb]** · `History` · `Settings`
+class _ConnectFirstFloatingDock extends StatelessWidget {
+  const _ConnectFirstFloatingDock({
     required this.selectedIndex,
     required this.onSelected,
-    required this.pendingIncoming,
+    required this.onTapConnect,
+    required this.hasActiveSession,
     required this.webShareRunning,
     required this.hasActiveTransfer,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelected;
-  final bool pendingIncoming;
+  final VoidCallback onTapConnect;
+  final bool hasActiveSession;
   final bool webShareRunning;
   final bool hasActiveTransfer;
 
@@ -641,123 +689,324 @@ class _FloatingGlassPillDock extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: p.isDark ? 0.55 : 0.14),
-            blurRadius: 28,
-            spreadRadius: -4,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            height: 66,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-            decoration: BoxDecoration(
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: [
+        Container(
+          height: 66,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          decoration: BoxDecoration(
+            color: p.isDark
+                ? const Color(0xF011192D)
+                : const Color(0xF5FFFFFF),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(
               color: p.isDark
-                  ? const Color(0xCC11192D)
-                  : const Color(0xE6FFFFFF),
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(
-                color: p.isDark
-                    ? Colors.white.withValues(alpha: 0.13)
-                    : p.border.withValues(alpha: 0.95),
-                width: 1.1,
-              ),
+                  ? Colors.white.withValues(alpha: 0.12)
+                  : p.border,
+              width: 1.1,
             ),
-            child: Row(
-              children: List.generate(4, (i) {
-                final item = _navItems[i];
-                final selected = i == selectedIndex;
-                final accent = i == 0
-                    ? p.emerald
-                    : i == 1
-                        ? p.primary
-                        : i == 2
-                            ? p.cyan
-                            : p.violet;
-                final dotColor = i == 0 && pendingIncoming
-                    ? p.amber
-                    : i == 2 && webShareRunning
-                        ? p.emerald
-                        : i == 3 && hasActiveTransfer
-                            ? p.cyan
-                            : null;
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: p.isDark ? 0.50 : 0.12),
+                blurRadius: 24,
+                spreadRadius: -4,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              _dockTab(p, 0, dotColor: hasActiveSession ? p.emerald : null),
+              _dockTab(p, 1, dotColor: webShareRunning ? p.emerald : null),
+              // Center spacer for the elevated glowing Connect button
+              const SizedBox(width: 68),
+              _dockTab(p, 2, dotColor: hasActiveTransfer ? p.cyan : null),
+              _dockTab(p, 3),
+            ],
+          ),
+        ),
 
-                return Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => onSelected(i),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 240),
-                      curve: Curves.easeOutCubic,
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(
-                        gradient: selected
-                            ? LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [
-                                  accent.withValues(alpha: p.isDark ? 0.30 : 0.18),
-                                  accent.withValues(alpha: p.isDark ? 0.12 : 0.08),
-                                ],
-                              )
-                            : null,
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(
-                          color: selected
-                              ? accent.withValues(alpha: 0.45)
-                              : Colors.transparent,
-                        ),
+        // Center Elevated Hero `Connect` Button
+        Positioned(
+          top: -12,
+          child: GestureDetector(
+            onTap: onTapConnect,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    gradient: p.heroAccentGradient,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: p.isDark ? p.bg : Colors.white,
+                      width: 3,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: p.primary.withValues(alpha: 0.48),
+                        blurRadius: 18,
+                        offset: const Offset(0, 5),
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                    ],
+                  ),
+                  child: const Icon(
+                    LucideIcons.qrCode,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  'Connect',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: p.cyan,
+                    letterSpacing: -0.1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _dockTab(AppPalette p, int i, {Color? dotColor}) {
+    final item = _navItems[i];
+    final selected = i == selectedIndex;
+    final accent = i == 0
+        ? p.emerald
+        : i == 1
+            ? p.cyan
+            : i == 2
+                ? p.violet
+                : p.primary;
+
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onSelected(i),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: p.isDark ? 0.20 : 0.12)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    item.icon,
+                    size: 20,
+                    color: selected ? accent : p.muted,
+                  ),
+                  if (dotColor != null)
+                    Positioned(
+                      right: -5,
+                      top: -3,
+                      child: _LiveDot(color: dotColor),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                item.shortLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? (p.isDark ? Colors.white : accent) : p.muted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unmistakable Global Incoming Connection Request Overlay shown over ANY active screen!
+class _GlobalIncomingRequestOverlay extends StatelessWidget {
+  const _GlobalIncomingRequestOverlay({
+    required this.request,
+    required this.onAccept,
+    required this.onDecline,
+  });
+
+  final IncomingSessionRequestModel request;
+  final VoidCallback onAccept;
+  final VoidCallback onDecline;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+
+    return Positioned.fill(
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.56),
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: SurfaceCard(
+                  radius: 24,
+                  padding: const EdgeInsets.all(20),
+                  borderColor: p.emerald.withValues(alpha: 0.55),
+                  glowColor: p.emerald,
+                  tintColor: p.emerald,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
                         children: [
-                          Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              AnimatedScale(
-                                scale: selected ? 1.08 : 0.96,
-                                duration: const Duration(milliseconds: 220),
-                                curve: Curves.easeOutBack,
-                                child: Icon(
-                                  item.icon,
-                                  size: 20,
-                                  color: selected ? accent : p.muted,
-                                ),
-                              ),
-                              if (dotColor != null)
-                                Positioned(
-                                  right: -5,
-                                  top: -3,
-                                  child: _LivePulseDot(color: dotColor),
-                                ),
-                            ],
+                          TintedIconBadge(
+                            icon: osIcon(request.peerOs),
+                            color: p.emerald,
+                            size: 46,
+                            iconSize: 22,
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                              color: selected ? (p.isDark ? Colors.white : accent) : p.muted,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                StatusDotPill(
+                                  label: 'Incoming Connection',
+                                  color: p.emerald,
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  request.peerAlias,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
-                    ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: p.surfaceAlt.withValues(alpha: 0.8),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(color: p.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '${osLabel(request.peerOs)} · ${request.peerIp}',
+                                  style: AppTheme.mono(size: 12, color: p.muted),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: p.cyan.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'Code ${request.verificationCode}',
+                                    style: AppTheme.mono(
+                                      size: 12,
+                                      weight: FontWeight.w800,
+                                      color: p.cyan,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (request.itemCount > 0) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                '${request.itemCount} item${request.itemCount == 1 ? '' : 's'} · ${formatBytes(request.totalBytes)}',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (request.previewNames.isNotEmpty)
+                                Text(
+                                  request.previewNames.join(', '),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: p.muted),
+                                ),
+                            ] else ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'Wants to open a two-way sharing room with this device.',
+                                style: TextStyle(fontSize: 12.5, color: p.muted),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 13),
+                                side: BorderSide(color: p.danger.withValues(alpha: 0.5)),
+                              ),
+                              onPressed: onDecline,
+                              icon: Icon(LucideIcons.x, size: 17, color: p.danger),
+                              label: Text(
+                                'Decline',
+                                style: TextStyle(
+                                  color: p.danger,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: PrismGradientButton(
+                              label: 'Accept',
+                              icon: LucideIcons.check,
+                              colors: [p.emerald, p.cyan],
+                              onPressed: onAccept,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                );
-              }),
+                ),
+              ),
             ),
           ),
         ),
@@ -766,8 +1015,8 @@ class _FloatingGlassPillDock extends StatelessWidget {
   }
 }
 
-class _LivePulseDot extends StatelessWidget {
-  const _LivePulseDot({required this.color});
+class _LiveDot extends StatelessWidget {
+  const _LiveDot({required this.color});
 
   final Color color;
 
@@ -779,9 +1028,6 @@ class _LivePulseDot extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(color: color.withValues(alpha: 0.75), blurRadius: 6),
-        ],
       ),
     );
   }
@@ -808,7 +1054,7 @@ class _OfflineHotspotBanner extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'No Wi-Fi LAN detected — start an offline Direct Hotspot?',
+                'No Wi-Fi detected — start an offline Direct Hotspot?',
                 style: TextStyle(fontSize: 12.5, color: p.text, fontWeight: FontWeight.w500),
               ),
             ),
