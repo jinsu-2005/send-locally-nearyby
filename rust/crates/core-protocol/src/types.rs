@@ -266,6 +266,10 @@ pub enum SessionSseEvent {
         item: FileOfferItem,
         download_url: String,
     },
+    ItemRemoved {
+        session_id: String,
+        file_id: String,
+    },
     FileCompleted {
         session_id: String,
         file_id: String,
