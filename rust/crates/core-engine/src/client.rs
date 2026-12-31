@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -330,6 +331,15 @@ fn spawn_remote_sse_loop(
                                 }
                             });
                         }
+                        SessionSseEvent::TransferCancelled {
+                            session_id: ev_sid,
+                            file_id,
+                        } => {
+                            ctx.sessions
+                                .cancel_transfer(&format!("tx_{ev_sid}_{file_id}"));
+                            ctx.sessions
+                                .cancel_transfer(&format!("rx_{ev_sid}_{file_id}"));
+                        }
                         SessionSseEvent::SessionClosed { reason, .. } => {
                             ctx.sessions.close_session(&session_id, &reason);
                             let _ = ctx.events_tx.send(EngineEvent::SessionClosed {
@@ -476,23 +486,179 @@ async fn pull_offered_file(
         spawn_file_writer(part_path.clone(), start_offset, control.clone(), Some(progress_cb));
 
     let mut body = res.into_body();
-    while let Some(frame_res) = body.frame().await {
+    let cancel_token = control.cancel_token();
+    let mut pull_err: Option<String> = None;
+    let mut bytes_received_so_far: u64 = start_offset;
+
+    loop {
         if !control.wait_if_paused().await {
-            drop(writer_tx);
-            ctx.sessions.unregister_transfer_control(&transfer_id);
-            return Err(anyhow!("download cancelled"));
+            break;
         }
-        let frame = frame_res?;
-        if let Some(bytes) = frame.data_ref() {
-            if !bytes.is_empty() && writer_tx.send(bytes.clone()).await.is_err() {
+        let next_frame = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                break;
+            }
+            frame = body.frame() => frame,
+        };
+        let Some(frame_res) = next_frame else {
+            break;
+        };
+        match frame_res {
+            Ok(frame) => {
+                if let Some(bytes) = frame.data_ref() {
+                    if !bytes.is_empty() {
+                        let chunk_len = bytes.len() as u64;
+                        let send_ok = tokio::select! {
+                            biased;
+                            _ = cancel_token.cancelled() => false,
+                            res = writer_tx.send(bytes.clone()) => {
+                                if res.is_err() {
+                                    pull_err = Some("Disk writer aborted".to_string());
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                        };
+                        if !send_ok {
+                            break;
+                        }
+                        bytes_received_so_far = bytes_received_so_far.saturating_add(chunk_len);
+                    }
+                }
+            }
+            Err(e) => {
+                pull_err = Some(format!("Network error during download: {e}"));
                 break;
             }
         }
     }
     drop(writer_tx);
+    drop(body);
 
-    let outcome = writer_handle.await??;
+    let write_res = writer_handle.await;
     ctx.sessions.unregister_transfer_control(&transfer_id);
+
+    if control.is_cancelled() {
+        let _ = std::fs::remove_file(&part_path);
+        let _ = ctx.store.remove_partial(&resume_key);
+        let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+            progress: TransferProgressEvent {
+                transfer_id,
+                session_id: session_id.to_string(),
+                file_id: item.file_id,
+                file_name: item.name,
+                peer_alias: host_alias.to_string(),
+                direction: TransferDirection::Incoming,
+                bytes_transferred: bytes_received_so_far,
+                total_bytes,
+                speed_bytes_per_sec: 0.0,
+                eta_seconds: None,
+                status: TransferStatus::Cancelled,
+                category,
+                saved_path: None,
+                error: Some("Cancelled".to_string()),
+            },
+        });
+        return Ok(String::new());
+    }
+
+    if let Some(err_msg) = pull_err {
+        let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+            progress: TransferProgressEvent {
+                transfer_id,
+                session_id: session_id.to_string(),
+                file_id: item.file_id,
+                file_name: item.name,
+                peer_alias: host_alias.to_string(),
+                direction: TransferDirection::Incoming,
+                bytes_transferred: bytes_received_so_far,
+                total_bytes,
+                speed_bytes_per_sec: 0.0,
+                eta_seconds: None,
+                status: TransferStatus::Failed,
+                category,
+                saved_path: None,
+                error: Some(err_msg.clone()),
+            },
+        });
+        return Err(anyhow!(err_msg));
+    }
+
+    let outcome = match write_res {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => {
+            let err_msg = e.to_string();
+            let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+                progress: TransferProgressEvent {
+                    transfer_id,
+                    session_id: session_id.to_string(),
+                    file_id: item.file_id,
+                    file_name: item.name,
+                    peer_alias: host_alias.to_string(),
+                    direction: TransferDirection::Incoming,
+                    bytes_transferred: bytes_received_so_far,
+                    total_bytes,
+                    speed_bytes_per_sec: 0.0,
+                    eta_seconds: None,
+                    status: TransferStatus::Failed,
+                    category,
+                    saved_path: None,
+                    error: Some(err_msg),
+                },
+            });
+            return Err(e);
+        }
+        Err(e) => {
+            let err_msg = e.to_string();
+            let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+                progress: TransferProgressEvent {
+                    transfer_id,
+                    session_id: session_id.to_string(),
+                    file_id: item.file_id,
+                    file_name: item.name,
+                    peer_alias: host_alias.to_string(),
+                    direction: TransferDirection::Incoming,
+                    bytes_transferred: bytes_received_so_far,
+                    total_bytes,
+                    speed_bytes_per_sec: 0.0,
+                    eta_seconds: None,
+                    status: TransferStatus::Failed,
+                    category,
+                    saved_path: None,
+                    error: Some(err_msg),
+                },
+            });
+            return Err(e.into());
+        }
+    };
+
+    if outcome.total_bytes_including_offset < total_bytes {
+        let err_msg = format!(
+            "Download ended early ({} of {} bytes received)",
+            outcome.total_bytes_including_offset, total_bytes
+        );
+        let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+            progress: TransferProgressEvent {
+                transfer_id,
+                session_id: session_id.to_string(),
+                file_id: item.file_id,
+                file_name: item.name,
+                peer_alias: host_alias.to_string(),
+                direction: TransferDirection::Incoming,
+                bytes_transferred: outcome.total_bytes_including_offset,
+                total_bytes,
+                speed_bytes_per_sec: 0.0,
+                eta_seconds: None,
+                status: TransferStatus::Failed,
+                category,
+                saved_path: None,
+                error: Some(err_msg.clone()),
+            },
+        });
+        return Err(anyhow!(err_msg));
+    }
 
     let final_path = unique_path(&target_path);
     if let Some(parent) = final_path.parent() {
@@ -687,6 +853,9 @@ async fn upload_single_job(
     ctx.sessions
         .register_transfer_control(&transfer_id, control.clone());
 
+    let last_bytes = Arc::new(AtomicU64::new(start_offset));
+    let last_bytes_cb = Arc::clone(&last_bytes);
+
     let events_tx = ctx.events_tx.clone();
     let tid_cb = transfer_id.clone();
     let sid_cb = session_id.to_string();
@@ -694,7 +863,38 @@ async fn upload_single_job(
     let name_cb = job.meta.name.clone();
     let alias_cb = peer_alias.to_string();
 
+    let emit_terminal = |status: TransferStatus, saved_path: Option<String>, error: Option<String>| {
+        let done = if status == TransferStatus::Completed {
+            total_bytes
+        } else {
+            last_bytes.load(Ordering::Relaxed)
+        };
+        let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+            progress: TransferProgressEvent {
+                transfer_id: transfer_id.clone(),
+                session_id: session_id.to_string(),
+                file_id: job.meta.file_id.clone(),
+                file_name: job.meta.name.clone(),
+                peer_alias: peer_alias.to_string(),
+                direction: TransferDirection::Outgoing,
+                bytes_transferred: done,
+                total_bytes,
+                speed_bytes_per_sec: 0.0,
+                eta_seconds: if status == TransferStatus::Completed {
+                    Some(0)
+                } else {
+                    None
+                },
+                status,
+                category,
+                saved_path,
+                error,
+            },
+        });
+    };
+
     let progress_cb = Arc::new(move |done: u64, speed: f64| {
+        last_bytes_cb.store(done, Ordering::Relaxed);
         let rem = total_bytes.saturating_sub(done);
         let eta = if speed > 1.0 {
             Some((rem as f64 / speed).ceil() as u64)
@@ -721,31 +921,140 @@ async fn upload_single_job(
         });
     });
 
+    let cancel_token = control.cancel_token();
+    let mut sender = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => {
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+            return Ok(());
+        }
+        res = open_http1_sender(ip, port, use_tls, fp.clone()) => match res {
+            Ok(s) => s,
+            Err(e) => {
+                ctx.sessions.unregister_transfer_control(&transfer_id);
+                if control.is_cancelled() {
+                    emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+                    return Ok(());
+                }
+                emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+                return Err(e);
+            }
+        }
+    };
+
     let (rx, reader_handle) =
         spawn_file_reader(job.source, start_offset, control.clone(), Some(progress_cb));
 
     let frame_stream = ReceiverStream::new(rx).map(|res| res.map(Frame::data));
     let stream_body = BodyExt::boxed(StreamBody::new(frame_stream));
 
-    let mut sender = open_http1_sender(ip, port, use_tls, fp.clone()).await?;
-    let put_req = Request::builder()
+    let put_req = match Request::builder()
         .method(Method::PUT)
         .uri(format!("/api/v1/sessions/{session_id}/files/{}", job.meta.file_id))
         .header("host", format!("{ip}:{port}"))
         .header("authorization", format!("Bearer {token}"))
         .header("x-offset", start_offset.to_string())
         .header("content-length", remaining_bytes.to_string())
-        .body(stream_body)?;
+        .body(stream_body)
+    {
+        Ok(r) => r,
+        Err(e) => {
+            control.cancel();
+            let _ = reader_handle.await;
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+    };
 
-    let put_res = sender.send_request(put_req).await?;
+    let put_res_opt = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => None,
+        res = sender.send_request(put_req) => Some(res),
+    };
+
+    let put_res = match put_res_opt {
+        None => {
+            drop(sender);
+            let _ = reader_handle.await;
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+            return Ok(());
+        }
+        Some(Err(e)) => {
+            drop(sender);
+            let _ = reader_handle.await;
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            if control.is_cancelled() {
+                emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+                return Ok(());
+            }
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+        Some(Ok(r)) => r,
+    };
+
     let put_status = put_res.status();
-    let _ = put_res.into_body().collect().await;
-
-    let outcome = reader_handle.await??;
-    ctx.sessions.unregister_transfer_control(&transfer_id);
+    let put_body = put_res
+        .into_body()
+        .collect()
+        .await
+        .ok()
+        .map(|c| c.to_bytes())
+        .unwrap_or_default();
 
     if put_status != StatusCode::OK {
-        return Err(anyhow!("file upload failed with HTTP {put_status}"));
+        let host_cancelled = serde_json::from_slice::<serde_json::Value>(&put_body)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.as_str())
+                    .map(|s| s.eq_ignore_ascii_case("cancelled"))
+            })
+            .unwrap_or(false);
+        if host_cancelled {
+            control.cancel();
+        }
+        drop(sender);
+        let _ = reader_handle.await;
+        ctx.sessions.unregister_transfer_control(&transfer_id);
+        if control.is_cancelled() || host_cancelled {
+            emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+            return Ok(());
+        }
+        let msg = format!("file upload failed with HTTP {put_status}");
+        emit_terminal(TransferStatus::Failed, None, Some(msg.clone()));
+        return Err(anyhow!(msg));
+    }
+
+    let outcome = match reader_handle.await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => {
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            if control.is_cancelled() {
+                emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+                return Ok(());
+            }
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e);
+        }
+        Err(e) => {
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            if control.is_cancelled() {
+                emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+                return Ok(());
+            }
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+    };
+
+    if control.is_cancelled() {
+        ctx.sessions.unregister_transfer_control(&transfer_id);
+        emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+        return Ok(());
     }
 
     // Step 3: Post-stream single-pass BLAKE3 verification & atomic commit on host
@@ -764,15 +1073,44 @@ async fn upload_single_job(
         .header("content-type", "application/json")
         .body(full_body(serde_json::to_vec(&verify_req)?))?;
 
-    let verify_res = sender.send_request(req).await?;
+    let verify_res = match sender.send_request(req).await {
+        Ok(r) => r,
+        Err(e) => {
+            ctx.sessions.unregister_transfer_control(&transfer_id);
+            if control.is_cancelled() {
+                emit_terminal(TransferStatus::Cancelled, None, Some("Cancelled".to_string()));
+                return Ok(());
+            }
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+    };
+    ctx.sessions.unregister_transfer_control(&transfer_id);
+
     let v_status = verify_res.status();
-    let v_bytes = verify_res.into_body().collect().await?.to_bytes();
+    let v_bytes = match verify_res.into_body().collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(e) => {
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+    };
     if v_status != StatusCode::OK {
-        return Err(anyhow!("BLAKE3 verification rejected by host (HTTP {v_status})"));
+        let msg = format!("BLAKE3 verification rejected by host (HTTP {v_status})");
+        emit_terminal(TransferStatus::Failed, None, Some(msg.clone()));
+        return Err(anyhow!(msg));
     }
-    let verified: VerifyFileResponse = serde_json::from_slice(&v_bytes)?;
+    let verified: VerifyFileResponse = match serde_json::from_slice(&v_bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_terminal(TransferStatus::Failed, None, Some(e.to_string()));
+            return Err(e.into());
+        }
+    };
     if !verified.verified {
-        return Err(anyhow!("BLAKE3 integrity mismatch"));
+        let msg = "BLAKE3 integrity mismatch".to_string();
+        emit_terminal(TransferStatus::Failed, None, Some(msg.clone()));
+        return Err(anyhow!(msg));
     }
 
     let hist = HistoryItem {
@@ -797,24 +1135,7 @@ async fn upload_single_job(
     };
     let _ = ctx.store.insert_history(&hist);
 
-    let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
-        progress: TransferProgressEvent {
-            transfer_id,
-            session_id: session_id.to_string(),
-            file_id: job.meta.file_id,
-            file_name: job.meta.name,
-            peer_alias: peer_alias.to_string(),
-            direction: TransferDirection::Outgoing,
-            bytes_transferred: total_bytes,
-            total_bytes,
-            speed_bytes_per_sec: 0.0,
-            eta_seconds: Some(0),
-            status: TransferStatus::Completed,
-            category,
-            saved_path: verified.saved_path,
-            error: None,
-        },
-    });
+    emit_terminal(TransferStatus::Completed, verified.saved_path, None);
     let _ = ctx.events_tx.send(EngineEvent::HistoryChanged);
     Ok(())
 }

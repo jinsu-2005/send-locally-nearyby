@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,7 @@ pub fn build_router(ctx: ServerContext) -> Router {
         .route("/api/v1/web/status", get(handle_web_status))
         .route("/api/v1/web/auth", post(handle_web_auth))
         .route("/api/v1/sessions/connect", post(handle_session_connect))
+        .route("/api/v1/sessions/{sid}/resume", get(handle_session_resume))
         .route("/api/v1/sessions/{sid}/events", get(handle_session_events))
         .route("/api/v1/sessions/{sid}/offers", post(handle_session_offers))
         .route(
@@ -528,6 +530,50 @@ fn extract_token(headers: &HeaderMap, query_token: Option<&str>) -> Option<Strin
     None
 }
 
+async fn handle_session_resume(
+    State(ctx): State<ServerContext>,
+    AxumPath(sid): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_token(&headers, q.token.as_deref()) else {
+        return json_err(StatusCode::UNAUTHORIZED, "Missing session token");
+    };
+    if !ctx.sessions.validate_token(&sid, &token) {
+        return json_err(StatusCode::UNAUTHORIZED, "Invalid session token");
+    }
+
+    let cfg = ctx.config.read().unwrap().clone();
+    let shared_files = ctx.sessions.list_web_shared_files();
+    let messages = ctx.sessions.list_web_messages();
+
+    ctx.sessions.with_session_mut(&sid, |s| {
+        if s.is_web_client {
+            for f in &shared_files {
+                s.offered_files
+                    .entry(f.meta.file_id.clone())
+                    .or_insert_with(|| f.clone());
+            }
+        }
+    });
+
+    let payload = WebAuthResponse {
+        session_id: sid,
+        session_token: token.clone(),
+        host_alias: cfg.alias,
+        mode: cfg.web_share_mode,
+        shared_files: shared_files.into_iter().map(|f| f.meta).collect(),
+        messages,
+    };
+
+    let cookie = format!("ls_token={token}; HttpOnly; SameSite=Strict; Path=/");
+    let mut res = (StatusCode::OK, Json(payload)).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    res
+}
+
 async fn handle_session_events(
     State(ctx): State<ServerContext>,
     AxumPath(sid): AxumPath<String>,
@@ -596,9 +642,9 @@ async fn handle_session_events(
         // Release our broadcast receiver so receiver_count() drops immediately.
         drop(rx);
 
-        // If this was a Web Share browser tab and it doesn't reconnect within 4 seconds,
+        // If this was a Web Share browser tab and it doesn't reconnect within 25 seconds,
         // automatically prune the session so ghost browsers never linger on the host!
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        tokio::time::sleep(Duration::from_secs(25)).await;
         if let Some((true, 0)) = ctx_cleanup.sessions.web_sse_receiver_count(&sid_clone) {
             if ctx_cleanup
                 .sessions
@@ -834,22 +880,51 @@ async fn handle_file_upload(
     );
 
     let mut body_stream = request.into_body().into_data_stream();
+    let cancel_token = control.cancel_token();
     let mut stream_err: Option<String> = None;
+    let mut bytes_received_so_far: u64 = offset;
 
-    while let Some(next_chunk) = body_stream.next().await {
+    loop {
         if !control.wait_if_paused().await {
             stream_err = Some("Cancelled".to_string());
             break;
         }
+        let next_chunk = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                stream_err = Some("Cancelled".to_string());
+                break;
+            }
+            chunk = body_stream.next() => chunk,
+        };
+        let Some(next_chunk) = next_chunk else {
+            break;
+        };
         match next_chunk {
             Ok(bytes) => {
                 if bytes.is_empty() {
                     continue;
                 }
-                if writer_tx.send(bytes).await.is_err() {
-                    stream_err = Some("Disk writer aborted".to_string());
+                let chunk_len = bytes.len() as u64;
+                let send_ok = tokio::select! {
+                    biased;
+                    _ = cancel_token.cancelled() => {
+                        stream_err = Some("Cancelled".to_string());
+                        false
+                    }
+                    res = writer_tx.send(bytes) => {
+                        if res.is_err() {
+                            stream_err = Some("Disk writer aborted".to_string());
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                };
+                if !send_ok {
                     break;
                 }
+                bytes_received_so_far = bytes_received_so_far.saturating_add(chunk_len);
             }
             Err(e) => {
                 stream_err = Some(format!("Network stream error: {e}"));
@@ -862,12 +937,16 @@ async fn handle_file_upload(
     let write_result = writer_handle.await;
     ctx.sessions.unregister_transfer_control(&transfer_id);
 
-    if let Some(err_msg) = stream_err {
-        let status = if control.is_cancelled() {
-            TransferStatus::Cancelled
-        } else {
-            TransferStatus::Failed
-        };
+    if control.is_cancelled() {
+        let _ = std::fs::remove_file(&reservation.part_path);
+        let _ = ctx.store.remove_partial(&reservation.resume_key);
+        ctx.sessions.with_session_mut(&sid, |s| {
+            s.incoming_files.remove(&fid);
+            let _ = s.sse_tx.send(SessionSseEvent::TransferCancelled {
+                session_id: sid.clone(),
+                file_id: fid.clone(),
+            });
+        });
         let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
             progress: TransferProgressEvent {
                 transfer_id,
@@ -876,11 +955,33 @@ async fn handle_file_upload(
                 file_name,
                 peer_alias,
                 direction: TransferDirection::Incoming,
-                bytes_transferred: offset,
+                bytes_transferred: bytes_received_so_far,
                 total_bytes,
                 speed_bytes_per_sec: 0.0,
                 eta_seconds: None,
-                status,
+                status: TransferStatus::Cancelled,
+                category,
+                saved_path: None,
+                error: Some("Cancelled".to_string()),
+            },
+        });
+        return json_err(StatusCode::BAD_REQUEST, "Cancelled");
+    }
+
+    if let Some(err_msg) = stream_err {
+        let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+            progress: TransferProgressEvent {
+                transfer_id,
+                session_id: sid,
+                file_id: fid,
+                file_name,
+                peer_alias,
+                direction: TransferDirection::Incoming,
+                bytes_transferred: bytes_received_so_far,
+                total_bytes,
+                speed_bytes_per_sec: 0.0,
+                eta_seconds: None,
+                status: TransferStatus::Failed,
                 category,
                 saved_path: None,
                 error: Some(err_msg.clone()),
@@ -891,8 +992,50 @@ async fn handle_file_upload(
 
     let outcome = match write_result {
         Ok(Ok(o)) => o,
-        Ok(Err(e)) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(Err(e)) => {
+            let err_msg = e.to_string();
+            let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+                progress: TransferProgressEvent {
+                    transfer_id,
+                    session_id: sid,
+                    file_id: fid,
+                    file_name,
+                    peer_alias,
+                    direction: TransferDirection::Incoming,
+                    bytes_transferred: bytes_received_so_far,
+                    total_bytes,
+                    speed_bytes_per_sec: 0.0,
+                    eta_seconds: None,
+                    status: TransferStatus::Failed,
+                    category,
+                    saved_path: None,
+                    error: Some(err_msg.clone()),
+                },
+            });
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &err_msg);
+        }
+        Err(e) => {
+            let err_msg = e.to_string();
+            let _ = ctx.events_tx.send(EngineEvent::TransferProgress {
+                progress: TransferProgressEvent {
+                    transfer_id,
+                    session_id: sid,
+                    file_id: fid,
+                    file_name,
+                    peer_alias,
+                    direction: TransferDirection::Incoming,
+                    bytes_transferred: bytes_received_so_far,
+                    total_bytes,
+                    speed_bytes_per_sec: 0.0,
+                    eta_seconds: None,
+                    status: TransferStatus::Failed,
+                    category,
+                    saved_path: None,
+                    error: Some(err_msg.clone()),
+                },
+            });
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &err_msg);
+        }
     };
 
     // Update partial state & reservation with computed inline BLAKE3
@@ -1145,7 +1288,11 @@ async fn handle_file_download(
     let alias_cb = peer_alias.clone();
     let cat = core_protocol::categorizer::categorize_filename(&offered.meta.name);
 
+    let last_bytes = Arc::new(AtomicU64::new(start_offset));
+    let last_bytes_cb = Arc::clone(&last_bytes);
+
     let progress_cb = Arc::new(move |done: u64, speed: f64| {
+        last_bytes_cb.store(done, Ordering::Relaxed);
         let rem = total_size.saturating_sub(done);
         let eta = if speed > 1.0 {
             Some((rem as f64 / speed).ceil() as u64)
@@ -1179,18 +1326,118 @@ async fn handle_file_download(
     let (rx, handle) = spawn_file_reader_opts(
         offered.source.clone(),
         start_offset,
-        control,
+        control.clone(),
         Some(progress_cb),
         !is_web,
     );
     let sessions_cleanup = ctx.sessions.clone();
     let tid_cleanup = transfer_id.clone();
+    let sid_cleanup = sid.clone();
+    let fid_cleanup = fid.clone();
+    let name_cleanup = offered.meta.name.clone();
+    let alias_cleanup = peer_alias.clone();
+    let events_cleanup = ctx.events_tx.clone();
+    let ctrl_cleanup = control.clone();
+    let last_bytes_cleanup = Arc::clone(&last_bytes);
     tokio::spawn(async move {
-        let _ = handle.await;
+        let res = handle.await;
         sessions_cleanup.unregister_transfer_control(&tid_cleanup);
+        let cancelled = ctrl_cleanup.is_cancelled();
+        let completed_ok = matches!(
+            &res,
+            Ok(Ok(outcome)) if !cancelled && outcome.total_bytes_including_offset >= total_size
+        );
+        if !completed_ok {
+            if cancelled {
+                sessions_cleanup.with_session(&sid_cleanup, |s| {
+                    let _ = s.sse_tx.send(SessionSseEvent::TransferCancelled {
+                        session_id: sid_cleanup.clone(),
+                        file_id: fid_cleanup.clone(),
+                    });
+                });
+            }
+            let (status, bytes_done, err_msg) = match res {
+                Ok(Ok(outcome)) => (
+                    if cancelled {
+                        TransferStatus::Cancelled
+                    } else {
+                        TransferStatus::Failed
+                    },
+                    outcome.total_bytes_including_offset,
+                    if cancelled {
+                        "Cancelled".to_string()
+                    } else {
+                        "Transfer ended early".to_string()
+                    },
+                ),
+                Ok(Err(e)) => (
+                    if cancelled {
+                        TransferStatus::Cancelled
+                    } else {
+                        TransferStatus::Failed
+                    },
+                    last_bytes_cleanup.load(Ordering::Relaxed),
+                    if cancelled {
+                        "Cancelled".to_string()
+                    } else {
+                        e.to_string()
+                    },
+                ),
+                Err(e) => (
+                    if cancelled {
+                        TransferStatus::Cancelled
+                    } else {
+                        TransferStatus::Failed
+                    },
+                    last_bytes_cleanup.load(Ordering::Relaxed),
+                    if cancelled {
+                        "Cancelled".to_string()
+                    } else {
+                        e.to_string()
+                    },
+                ),
+            };
+            let _ = events_cleanup.send(EngineEvent::TransferProgress {
+                progress: TransferProgressEvent {
+                    transfer_id: tid_cleanup,
+                    session_id: sid_cleanup,
+                    file_id: fid_cleanup,
+                    file_name: name_cleanup,
+                    peer_alias: alias_cleanup,
+                    direction: TransferDirection::Outgoing,
+                    bytes_transferred: bytes_done,
+                    total_bytes: total_size,
+                    speed_bytes_per_sec: 0.0,
+                    eta_seconds: None,
+                    status,
+                    category: cat,
+                    saved_path: None,
+                    error: Some(err_msg),
+                },
+            });
+        }
     });
 
-    let body = Body::from_stream(ReceiverStream::new(rx));
+    let body_stream = futures_util::stream::unfold(
+        (rx, control.cancel_token(), false),
+        |(mut rx, cancel, done)| async move {
+            if done {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "transfer cancelled",
+                    )),
+                    (rx, cancel, true),
+                )),
+                item = rx.recv() => item.map(|chunk| (chunk, (rx, cancel, false))),
+            }
+        },
+    );
+    let body = Body::from_stream(body_stream);
     let ascii_name = ascii_fallback_filename(&offered.meta.name);
     let encoded_name = utf8_percent_encode(&offered.meta.name, NON_ALPHANUMERIC).to_string();
     let disposition = format!(

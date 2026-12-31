@@ -153,6 +153,7 @@ pub fn spawn_file_reader_opts(
     tokio::task::JoinHandle<Result<StreamOutcome>>,
 ) {
     let (tx, rx) = mpsc::channel::<std::io::Result<Bytes>>(CHANNEL_DEPTH);
+    let rt = tokio::runtime::Handle::current();
 
     let handle = tokio::task::spawn_blocking(move || -> Result<StreamOutcome> {
         let mut file = source.open_std_file()?;
@@ -205,8 +206,21 @@ pub fn spawn_file_reader_opts(
             }
             let frozen = buf.freeze();
 
-            if tx.blocking_send(Ok(frozen)).is_err() {
-                return Err(anyhow!("downstream network consumer closed"));
+            match tx.try_send(Ok(frozen)) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(anyhow!("downstream network consumer closed"));
+                }
+                Err(mpsc::error::TrySendError::Full(item)) => {
+                    let cancel_tok = control.cancel_token();
+                    rt.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = cancel_tok.cancelled() => Err(anyhow!("transfer cancelled")),
+                            res = tx.send(item) => res.map_err(|_| anyhow!("downstream network consumer closed")),
+                        }
+                    })?;
+                }
             }
 
             bytes_sent_this_run += n as u64;
@@ -218,6 +232,10 @@ pub fn spawn_file_reader_opts(
                     last_tick = now;
                 }
             }
+        }
+
+        if control.is_cancelled() {
+            return Err(anyhow!("transfer cancelled"));
         }
 
         let elapsed = started.elapsed().as_secs_f64().max(0.001);
@@ -276,6 +294,9 @@ pub fn spawn_file_writer(
             let mut rem = start_offset;
             let mut tmp = vec![0u8; STREAM_CHUNK_SIZE];
             while rem > 0 {
+                if control.is_cancelled() {
+                    return Err(anyhow!("transfer cancelled"));
+                }
                 let to_read = (rem as usize).min(tmp.len());
                 let n = file.read(&mut tmp[..to_read])?;
                 if n == 0 {
@@ -328,6 +349,10 @@ pub fn spawn_file_writer(
                     last_tick = now;
                 }
             }
+        }
+
+        if control.is_cancelled() {
+            return Err(anyhow!("transfer cancelled"));
         }
 
         if !pending.is_empty() {
