@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -42,10 +44,32 @@ class AndroidSafFile {
   final String? relativePath;
 }
 
+class InstalledAppInfo {
+  const InstalledAppInfo({
+    required this.name,
+    required this.packageName,
+    required this.versionName,
+    required this.apkPath,
+    required this.sizeBytes,
+    required this.isSystem,
+    required this.iconBytes,
+  });
+
+  final String name;
+  final String packageName;
+  final String versionName;
+  final String apkPath;
+  final int sizeBytes;
+  final bool isSystem;
+  final Uint8List iconBytes;
+}
+
 /// Unified platform glue for OS-native capabilities:
-/// - Android: SAF zero-copy FD, Foreground Service (API 35 safe), WifiLock, NsdManager, LocalOnlyHotspot, Share Intent
-/// - Windows: Tray, Window Manager, Defender Firewall rule helper, WiFiDirect offline SoftAP
-/// - Linux: Wayland-safe Window/Tray guards, firewall command hints, NetworkManager AP helper
+/// - Android: Real device name, MediaStore publishing, Launchable Apps APK list, SAF zero-copy FD,
+///   API 35-37 safe Foreground Service, foreground MulticastLock, NsdManager, LocalOnlyHotspot
+/// - Windows: Non-blocking Window Manager, real System Tray icon, Working-Set RAM trimming,
+///   true offline WinRT WiFiDirect Direct Hotspot, Defender Firewall helper
+/// - Linux: Wayland-safe Window/Tray guards, UFW command hints, NetworkManager offline AP
 /// - iOS/macOS: Network.framework Bonjour (zero restricted multicast entitlement), Wakelock
 class PlatformBridge {
   PlatformBridge._();
@@ -56,6 +80,8 @@ class PlatformBridge {
 
   bool _trayAvailable = false;
   bool get isTrayAvailable => _trayAvailable;
+
+  Process? _windowsSoftApProcess;
 
   static bool get isDesktop =>
       !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
@@ -73,7 +99,7 @@ class PlatformBridge {
     return _nativeEventStream!;
   }
 
-  /// Resolve default OS-friendly Downloads/`AppName` save directory and private state directory.
+  /// Resolve default OS-friendly Downloads/`AppName` save directory, private state dir, and real device name.
   Future<({String dataDir, String saveDir, String defaultAlias})> resolveDefaultPaths() async {
     final support = await getApplicationSupportDirectory();
     final dataDir = p.join(support.path, BrandConfig.slug);
@@ -81,7 +107,6 @@ class PlatformBridge {
 
     String saveDir;
     if (Platform.isAndroid) {
-      // Standard public Downloads/<AppName> — fast and visible to Gallery & Files app.
       saveDir = '/storage/emulated/0/Download/${BrandConfig.defaultSaveFolderName}';
       try {
         final nativeDl = await _channel.invokeMethod<String>('getDefaultDownloadDir');
@@ -104,8 +129,25 @@ class PlatformBridge {
       saveDir = fallback;
     }
 
-    final hostName = Platform.localHostname.split('.').first.trim();
-    final defaultAlias = hostName.isNotEmpty ? hostName : _fallbackAlias();
+    String defaultAlias = '';
+    if (Platform.isAndroid) {
+      try {
+        final nativeName = await _channel.invokeMethod<String>('getDeviceName');
+        if (nativeName != null &&
+            nativeName.trim().isNotEmpty &&
+            nativeName.trim().toLowerCase() != 'localhost') {
+          defaultAlias = nativeName.trim();
+        }
+      } catch (_) {}
+    }
+    if (defaultAlias.isEmpty) {
+      final hostName = Platform.localHostname.split('.').first.trim();
+      if (hostName.isNotEmpty && hostName.toLowerCase() != 'localhost') {
+        defaultAlias = hostName;
+      } else {
+        defaultAlias = _fallbackAlias();
+      }
+    }
     return (dataDir: dataDir, saveDir: saveDir, defaultAlias: defaultAlias);
   }
 
@@ -118,7 +160,7 @@ class PlatformBridge {
     return BrandConfig.appName;
   }
 
-  /// Initialize desktop window & system tray safely (guarding Linux Wayland quirks).
+  /// Initialize desktop window & real System Tray cleanly AFTER Flutter has mounted (zero black-screen race).
   Future<void> initDesktopShell({
     required VoidCallback onShowWindow,
     required VoidCallback onQuit,
@@ -126,17 +168,8 @@ class PlatformBridge {
     if (!isDesktop) return;
     try {
       await windowManager.ensureInitialized();
-      const opts = WindowOptions(
-        size: Size(1020, 680),
-        minimumSize: Size(760, 520),
-        center: true,
-        title: BrandConfig.appName,
-        backgroundColor: Color(0xFF0C1018),
-      );
-      await windowManager.waitUntilReadyToShow(opts, () async {
-        await windowManager.show();
-        await windowManager.focus();
-      });
+      await windowManager.setTitle(BrandConfig.appName);
+      await windowManager.setMinimumSize(const Size(780, 540));
     } catch (_) {}
 
     try {
@@ -148,6 +181,11 @@ class PlatformBridge {
         (Platform.environment['XDG_CURRENT_DESKTOP'] ?? '').toLowerCase().contains('gnome');
     if (!isGnomeWithoutTray) {
       try {
+        // CRITICAL: Always set a real icon BEFORE marking tray available so Close never hides into a ghost tray!
+        final iconAsset = Platform.isWindows
+            ? 'assets/brand/tray_icon.ico'
+            : 'assets/brand/app_icon.png';
+        await trayManager.setIcon(iconAsset);
         await trayManager.setToolTip(BrandConfig.appName);
         await trayManager.setContextMenu(
           Menu(
@@ -163,6 +201,14 @@ class PlatformBridge {
         _trayAvailable = false;
       }
     }
+  }
+
+  /// Trim Windows working set when tucked into system tray to keep idle RAM ~15-30 MB.
+  Future<void> trimWindowsMemory() async {
+    if (!Platform.isWindows) return;
+    try {
+      await _channel.invokeMethod('trimMemory');
+    } catch (_) {}
   }
 
   Future<void> showNotification(String title, String body) async {
@@ -204,6 +250,13 @@ class PlatformBridge {
     } catch (_) {}
   }
 
+  Future<void> refreshNativeBonjour() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('refreshNativeDiscovery');
+    } catch (_) {}
+  }
+
   Future<void> stopNativeBonjour() async {
     if (!(Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) return;
     try {
@@ -211,7 +264,7 @@ class PlatformBridge {
     } catch (_) {}
   }
 
-  // ---------------- Android Foreground Service + WifiLock + Zero-Copy SAF FD ----------------
+  // ---------------- Android Foreground Service, MediaStore Scan, Apps Picker & SAF FD ----------------
 
   Future<void> setActiveTransferService(bool active, {String? subtitle}) async {
     await setKeepAwake(active);
@@ -223,6 +276,42 @@ class PlatformBridge {
         'subtitle': subtitle ?? 'Transfer in progress',
       });
     } catch (_) {}
+  }
+
+  Future<String?> scanAndroidMediaFile(String filePath, {String category = 'Other'}) async {
+    if (!Platform.isAndroid || filePath.isEmpty) return null;
+    try {
+      return await _channel.invokeMethod<String>('scanMediaFile', {
+        'path': filePath,
+        'category': category,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<InstalledAppInfo>> listInstalledAndroidApps() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final res = await _channel.invokeMethod<List<dynamic>>('listInstalledApps');
+      if (res == null) return const [];
+      return res.whereType<Map>().map((raw) {
+        final m = Map<String, dynamic>.from(raw);
+        final iconRaw = m['iconBytes'];
+        final iconBytes = iconRaw is Uint8List ? iconRaw : Uint8List(0);
+        return InstalledAppInfo(
+          name: (m['name'] as String?) ?? 'App',
+          packageName: (m['packageName'] as String?) ?? '',
+          versionName: (m['versionName'] as String?) ?? '',
+          apkPath: (m['apkPath'] as String?) ?? '',
+          sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
+          isSystem: (m['isSystem'] as bool?) ?? false,
+          iconBytes: iconBytes,
+        );
+      }).toList();
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Open picked Android `content://` URIs as detached raw FDs for zero-copy streaming in Rust.
@@ -255,16 +344,17 @@ class PlatformBridge {
     }
   }
 
-  // ---------------- Firewall & OS Local Hotspot Helpers ----------------
+  // ---------------- Firewall & True Offline Local Hotspot Helpers ----------------
 
   Future<String> ensureWindowsFirewallRules(int appPort, int webPort) async {
     if (!Platform.isWindows) return 'Not applicable on this OS';
     try {
       final exePath = Platform.resolvedExecutable;
+      final discPort = BrandConfig.defaultDiscoveryPort;
       final cmd =
           'New-NetFirewallRule -DisplayName "${BrandConfig.appName} (Inbound)" -Direction Inbound -Program "$exePath" -Action Allow -Profile Any -ErrorAction SilentlyContinue; '
           'New-NetFirewallRule -DisplayName "${BrandConfig.appName} TCP $appPort-$webPort" -Direction Inbound -Protocol TCP -LocalPort $appPort,$webPort -Action Allow -Profile Any -ErrorAction SilentlyContinue; '
-          'New-NetFirewallRule -DisplayName "${BrandConfig.appName} UDP Discovery" -Direction Inbound -Protocol UDP -LocalPort 5353,53319 -Action Allow -Profile Any -ErrorAction SilentlyContinue';
+          'New-NetFirewallRule -DisplayName "${BrandConfig.appName} UDP Discovery" -Direction Inbound -Protocol UDP -LocalPort 5353,$discPort -Action Allow -Profile Any -ErrorAction SilentlyContinue';
       final result = await Process.run('powershell', [
         '-NoProfile',
         '-Command',
@@ -279,7 +369,8 @@ class PlatformBridge {
   }
 
   String linuxFirewallCommand(int appPort, int webPort) {
-    return 'sudo ufw allow $appPort/tcp && sudo ufw allow $webPort/tcp && sudo ufw allow 5353,53319/udp';
+    final discPort = BrandConfig.defaultDiscoveryPort;
+    return 'sudo ufw allow $appPort/tcp && sudo ufw allow $webPort/tcp && sudo ufw allow 5353,$discPort/udp';
   }
 
   Future<NativeHotspotInfo> startLocalHotspot() async {
@@ -300,23 +391,7 @@ class PlatformBridge {
     }
 
     if (Platform.isWindows) {
-      try {
-        final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('startWindowsSoftAp');
-        if (res != null) {
-          return NativeHotspotInfo(
-            active: (res['active'] as bool?) ?? false,
-            ssid: (res['ssid'] as String?) ?? '',
-            passphrase: (res['passphrase'] as String?) ?? '',
-            note: res['note'] as String?,
-          );
-        }
-      } catch (_) {}
-      return const NativeHotspotInfo(
-        active: false,
-        ssid: '',
-        passphrase: '',
-        note: 'Open Windows Settings -> Network & Internet -> Mobile hotspot',
-      );
+      return _startWindowsWiFiDirectSoftAp();
     }
 
     if (Platform.isLinux) {
@@ -361,8 +436,105 @@ class PlatformBridge {
     );
   }
 
+  /// True 100% OFFLINE Windows Direct Hotspot using WinRT WiFiDirectAdvertisementPublisher
+  /// (requires zero internet and zero admin rights!).
+  Future<NativeHotspotInfo> _startWindowsWiFiDirectSoftAp() async {
+    await stopLocalHotspot();
+    try {
+      final rand = math.Random.secure();
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      final suffix = List.generate(4, (_) => chars[rand.nextInt(chars.length)]).join();
+      final pass = List.generate(10, (_) => chars[rand.nextInt(chars.length)]).join();
+      final ssid = 'DIRECT-$suffix-${BrandConfig.appName}';
+
+      final script = '''
+\$ErrorActionPreference = 'Stop'
+[Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher, Windows.Devices.WiFiDirect, ContentType=WindowsRuntime] | Out-Null
+[Windows.Security.Credentials.PasswordCredential, Windows.Security.Credentials, ContentType=WindowsRuntime] | Out-Null
+\$pub = New-Object Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher
+\$pub.Advertisement.IsAutonomousGroupOwnerEnabled = \$true
+\$pub.Advertisement.LegacySettings.IsEnabled = \$true
+\$pub.Advertisement.LegacySettings.Ssid = '$ssid'
+\$cred = New-Object Windows.Security.Credentials.PasswordCredential
+\$cred.Password = '$pass'
+\$pub.Advertisement.LegacySettings.Passphrase = \$cred
+\$pub.Start()
+Start-Sleep -Milliseconds 900
+if (\$pub.Status -eq 'Started') {
+  Write-Output ("READY|" + \$pub.Advertisement.LegacySettings.Ssid + "|" + \$pub.Advertisement.LegacySettings.Passphrase)
+  [Console]::Out.Flush()
+  while (\$true) { Start-Sleep -Seconds 60 }
+} else {
+  Write-Output ("ERR|Status=" + \$pub.Status)
+  exit 1
+}
+''';
+
+      final proc = await Process.start(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+      );
+      _windowsSoftApProcess = proc;
+
+      final completer = Completer<NativeHotspotInfo>();
+      late StreamSubscription<String> sub;
+      sub = proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        if (completer.isCompleted) return;
+        if (line.startsWith('READY|')) {
+          final parts = line.split('|');
+          completer.complete(
+            NativeHotspotInfo(
+              active: true,
+              ssid: parts.length > 1 ? parts[1] : ssid,
+              passphrase: parts.length > 2 ? parts[2] : pass,
+            ),
+          );
+          unawaited(sub.cancel());
+        } else if (line.startsWith('ERR|')) {
+          completer.complete(
+            NativeHotspotInfo(
+              active: false,
+              ssid: '',
+              passphrase: '',
+              note: 'Wi-Fi Direct SoftAP unavailable (${line.substring(4)}). Ensure Wi-Fi is turned ON.',
+            ),
+          );
+          unawaited(sub.cancel());
+        }
+      });
+
+      final info = await completer.future.timeout(
+        const Duration(seconds: 7),
+        onTimeout: () => const NativeHotspotInfo(
+          active: false,
+          ssid: '',
+          passphrase: '',
+          note: 'Hotspot start timed out — make sure laptop Wi-Fi radio is enabled.',
+        ),
+      );
+      if (!info.active) {
+        await stopLocalHotspot();
+      }
+      return info;
+    } catch (e) {
+      await stopLocalHotspot();
+      return NativeHotspotInfo(
+        active: false,
+        ssid: '',
+        passphrase: '',
+        note: 'Offline hotspot unavailable: $e',
+      );
+    }
+  }
+
   Future<void> stopLocalHotspot() async {
-    if (Platform.isAndroid || Platform.isWindows) {
+    if (_windowsSoftApProcess != null) {
+      try {
+        _windowsSoftApProcess!.kill();
+      } catch (_) {}
+      _windowsSoftApProcess = null;
+    }
+    if (Platform.isAndroid) {
       try {
         await _channel.invokeMethod('stopLocalHotspot');
       } catch (_) {}

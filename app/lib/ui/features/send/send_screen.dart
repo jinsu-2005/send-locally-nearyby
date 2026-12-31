@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -7,14 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:path/path.dart' as path_lib;
 
+import '../../../core/config/brand_config.dart';
 import '../../../core/state/engine_controller.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
+import '../../shared/qr_hub_sheet.dart';
+import '../../shell/app_shell.dart';
 import '../session/live_session_sheet.dart';
+import 'apps_picker_sheet.dart';
 
 class SendScreen extends ConsumerStatefulWidget {
   const SendScreen({super.key});
@@ -23,26 +25,58 @@ class SendScreen extends ConsumerStatefulWidget {
   ConsumerState<SendScreen> createState() => _SendScreenState();
 }
 
-class _SendScreenState extends ConsumerState<SendScreen> {
+class _SendScreenState extends ConsumerState<SendScreen>
+    with SingleTickerProviderStateMixin {
   bool _dragging = false;
   bool _connecting = false;
+  late final AnimationController _scanCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _scanCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _scanCtrl.dispose();
+    super.dispose();
+  }
 
   Future<void> _pickFiles({FileType type = FileType.any}) async {
-    final res = await FilePicker.platform.pickFiles(
-      allowMultiple: true,
-      type: type,
-    );
-    if (res == null) return;
-    final paths = res.paths.whereType<String>().toList();
-    if (paths.isNotEmpty) {
-      ref.read(engineControllerProvider.notifier).stagePaths(paths);
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        type: type,
+      );
+      if (res == null) return;
+      final paths = res.paths.whereType<String>().toList();
+      if (paths.isNotEmpty) {
+        ref.read(engineControllerProvider.notifier).stagePaths(paths);
+      }
+    } catch (e) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not open file picker');
     }
   }
 
   Future<void> _pickFolder() async {
-    final dir = await FilePicker.platform.getDirectoryPath();
-    if (dir != null && dir.isNotEmpty) {
-      ref.read(engineControllerProvider.notifier).stagePaths([dir]);
+    try {
+      final dir = await FilePicker.platform.getDirectoryPath();
+      if (dir != null && dir.isNotEmpty) {
+        ref.read(engineControllerProvider.notifier).stagePaths([dir]);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick folder');
+    }
+  }
+
+  Future<void> _pickApps() async {
+    final paths = await openAndroidAppsPicker(context);
+    if (paths != null && paths.isNotEmpty) {
+      ref.read(engineControllerProvider.notifier).stagePaths(paths);
     }
   }
 
@@ -71,17 +105,23 @@ class _SendScreenState extends ConsumerState<SendScreen> {
       builder: (_) => AlertDialog(
         backgroundColor: p.surface,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: p.border),
         ),
-        title: const Text('Send Text or Link'),
+        title: Row(
+          children: [
+            TintedIconBadge(icon: LucideIcons.type, color: p.violet, size: 32, iconSize: 16),
+            const SizedBox(width: 10),
+            const Text('Send Text or Link'),
+          ],
+        ),
         content: SizedBox(
           width: 420,
           child: TextField(
             controller: ctrl,
             maxLines: 4,
             autofocus: true,
-            decoration: const InputDecoration(hintText: 'Paste link or snippet...'),
+            decoration: const InputDecoration(hintText: 'Paste a URL, note, or code snippet...'),
           ),
         ),
         actions: [
@@ -128,36 +168,51 @@ class _SendScreenState extends ConsumerState<SendScreen> {
   }
 
   void _showManualIpDialog() {
+    final st = ref.read(engineControllerProvider);
     final ipCtrl = TextEditingController();
     final portCtrl = TextEditingController(
-      text: (ref.read(engineControllerProvider).config?.appPort ?? 53317).toString(),
+      text: (st.config?.appPort ?? BrandConfig.defaultAppPort).toString(),
     );
     final p = context.palette;
+
+    final parts = st.primaryIp.split('.');
+    final subnetPrefix =
+        parts.length == 4 && st.hasLanConnection ? '${parts[0]}.${parts[1]}.${parts[2]}.' : '';
 
     showDialog<void>(
       context: context,
       builder: (_) => AlertDialog(
         backgroundColor: p.surface,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           side: BorderSide(color: p.border),
         ),
-        title: const Text('Manual IP'),
+        title: const Text('Connect by IP'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (subnetPrefix.isNotEmpty) ...[
+              Text(
+                'Shortcut: enter just the last digits (e.g. 42 → ${subnetPrefix}42)',
+                style: TextStyle(fontSize: 12, color: p.cyan),
+              ),
+              const SizedBox(height: 10),
+            ],
             TextField(
               controller: ipCtrl,
               autofocus: true,
-              style: AppTheme.mono(size: 13.5),
-              decoration: const InputDecoration(hintText: '192.168.1.42'),
+              style: AppTheme.mono(size: 14),
+              decoration: InputDecoration(
+                hintText: subnetPrefix.isNotEmpty ? '${subnetPrefix}42 or 42' : '192.168.1.42',
+              ),
             ),
             const SizedBox(height: 10),
             TextField(
               controller: portCtrl,
               keyboardType: TextInputType.number,
-              style: AppTheme.mono(size: 13.5),
-              decoration: const InputDecoration(hintText: '53317'),
+              style: AppTheme.mono(size: 14),
+              decoration: InputDecoration(hintText: '${BrandConfig.defaultAppPort}'),
             ),
           ],
         ),
@@ -168,9 +223,13 @@ class _SendScreenState extends ConsumerState<SendScreen> {
           ),
           FilledButton(
             onPressed: () {
-              final ip = ipCtrl.text.trim();
-              final port = int.tryParse(portCtrl.text.trim()) ?? 53317;
+              var ip = ipCtrl.text.trim();
               if (ip.isEmpty) return;
+              if (ip.startsWith('.')) ip = ip.substring(1);
+              if (RegExp(r'^\d{1,3}$').hasMatch(ip) && subnetPrefix.isNotEmpty) {
+                ip = '$subnetPrefix$ip';
+              }
+              final port = int.tryParse(portCtrl.text.trim()) ?? BrandConfig.defaultAppPort;
               Navigator.of(context).pop();
               _connectAndSend(ip: ip, port: port);
             },
@@ -179,61 +238,6 @@ class _SendScreenState extends ConsumerState<SendScreen> {
         ],
       ),
     );
-  }
-
-  void _openQrScanner() {
-    if (!PlatformBridge.isMobile) {
-      _showManualIpDialog();
-      return;
-    }
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.black,
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.72,
-        child: Stack(
-          children: [
-            MobileScanner(
-              onDetect: (capture) {
-                final raw = capture.barcodes.firstOrNull?.rawValue;
-                if (raw == null || raw.isEmpty) return;
-                Navigator.of(ctx).pop();
-                _handleScannedQr(raw);
-              },
-            ),
-            Positioned(
-              top: 14,
-              right: 14,
-              child: IconButton.filled(
-                onPressed: () => Navigator.of(ctx).pop(),
-                icon: const Icon(LucideIcons.x),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _handleScannedQr(String raw) {
-    try {
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      final ip = map['ip'] as String?;
-      final port = (map['port'] as num?)?.toInt() ?? 53317;
-      final fp = map['fp'] as String?;
-      if (ip != null && ip.isNotEmpty) {
-        _connectAndSend(ip: ip, port: port, pinnedFp: fp);
-        return;
-      }
-    } catch (_) {}
-
-    // Also allow plain "ip:port" QR codes
-    final parts = raw.trim().split(':');
-    if (parts.length == 2) {
-      final port = int.tryParse(parts[1]) ?? 53317;
-      _connectAndSend(ip: parts[0], port: port);
-    }
   }
 
   Future<void> _connectAndSend({
@@ -282,162 +286,377 @@ class _SendScreenState extends ConsumerState<SendScreen> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final st = ref.watch(engineControllerProvider);
+    final activeTab = ref.watch(activeTabIndexProvider);
     final isDesktop = PlatformBridge.isDesktop;
+    final isWide = MediaQuery.of(context).size.width >= 760;
+
+    // Pause empty-state scan ripple when off-tab or minimized
+    final animateScan = st.peers.isEmpty && st.windowVisible && activeTab == 1;
 
     final body = SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.fromLTRB(
+        18,
+        10,
+        18,
+        isWide ? 24 : (st.appSessions.isNotEmpty ? 168 : 108),
+      ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: const BoxConstraints(maxWidth: 740),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (st.appSessions.isNotEmpty) ...[
+              if (isWide && st.appSessions.isNotEmpty) ...[
                 LiveSessionBanner(sessions: st.appSessions),
                 const SizedBox(height: 14),
               ],
+
+              // Balanced Colorful Prism Glass Action Grid (NO orphan buttons!)
               SurfaceCard(
-                borderColor: _dragging ? p.primary : null,
+                padding: const EdgeInsets.all(14),
+                borderColor: _dragging ? p.cyan : null,
+                glowColor: _dragging ? p.cyan : null,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _QuickActionChip(
-                          icon: LucideIcons.file,
-                          label: 'Files',
-                          onTap: () => _pickFiles(),
-                        ),
-                        _QuickActionChip(
-                          icon: LucideIcons.image,
-                          label: 'Media',
-                          onTap: () => _pickFiles(type: FileType.media),
-                        ),
-                        if (!Platform.isIOS)
-                          _QuickActionChip(
-                            icon: LucideIcons.folder,
-                            label: 'Folder',
-                            onTap: _pickFolder,
+                    LayoutBuilder(
+                      builder: (context, c) {
+                        final cols = c.maxWidth >= 520 ? 4 : 2;
+                        final tiles = [
+                          _ActionTile(
+                            icon: LucideIcons.file,
+                            label: 'Files',
+                            subtitle: 'Any type',
+                            color: p.primary,
+                            onTap: () => _pickFiles(),
                           ),
-                        _QuickActionChip(
-                          icon: LucideIcons.type,
-                          label: 'Text',
-                          onTap: () => _showTextDialog(),
-                        ),
-                      ],
+                          _ActionTile(
+                            icon: LucideIcons.image,
+                            label: 'Media',
+                            subtitle: 'Photos & Video',
+                            color: p.rose,
+                            onTap: () => _pickFiles(type: FileType.media),
+                          ),
+                          if (!Platform.isIOS)
+                            _ActionTile(
+                              icon: LucideIcons.folder,
+                              label: 'Folder',
+                              subtitle: 'Full tree',
+                              color: p.amber,
+                              onTap: _pickFolder,
+                            ),
+                          _ActionTile(
+                            icon: LucideIcons.type,
+                            label: 'Text',
+                            subtitle: 'Links & notes',
+                            color: p.violet,
+                            onTap: () => _showTextDialog(),
+                          ),
+                        ];
+                        return GridView.count(
+                          crossAxisCount: cols,
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: cols == 4 ? 1.55 : 2.15,
+                          children: tiles,
+                        );
+                      },
                     ),
+
+                    // Dedicated full-width Android Installed Apps Share Tile
+                    if (Platform.isAndroid) ...[
+                      const SizedBox(height: 10),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          _pickApps();
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                p.emerald.withValues(alpha: p.isDark ? 0.18 : 0.12),
+                                p.cyan.withValues(alpha: p.isDark ? 0.08 : 0.05),
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: p.emerald.withValues(alpha: 0.35)),
+                          ),
+                          child: Row(
+                            children: [
+                              TintedIconBadge(
+                                icon: LucideIcons.package,
+                                color: p.emerald,
+                                size: 36,
+                                iconSize: 18,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Installed Apps',
+                                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                    ),
+                                    Text(
+                                      'Send Android APKs directly over Wi-Fi',
+                                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(LucideIcons.chevronRight, size: 18, color: p.emerald),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+
                     if (isDesktop) ...[
-                      const SizedBox(height: 14),
-                      Container(
-                        height: 82,
+                      const SizedBox(height: 12),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        height: 76,
                         decoration: BoxDecoration(
                           color: _dragging
-                              ? p.primary.withValues(alpha: 0.1)
-                              : p.surfaceAlt,
-                          borderRadius: BorderRadius.circular(12),
+                              ? p.cyan.withValues(alpha: 0.14)
+                              : p.surfaceAlt.withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: _dragging ? p.primary : p.border,
+                            color: _dragging ? p.cyan : p.border.withValues(alpha: 0.7),
+                            width: _dragging ? 1.5 : 1,
                           ),
                         ),
                         child: Center(
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(LucideIcons.upload, size: 18, color: p.muted),
-                              const SizedBox(width: 8),
+                              Icon(
+                                LucideIcons.uploadCloud,
+                                size: 19,
+                                color: _dragging ? p.cyan : p.muted,
+                              ),
+                              const SizedBox(width: 10),
                               Text(
-                                'Drop files or folders · Ctrl+V to paste',
-                                style: TextStyle(color: p.muted, fontSize: 13),
+                                _dragging
+                                    ? 'Release to add items'
+                                    : 'Drop files or folders here · Ctrl+V to paste',
+                                style: TextStyle(
+                                  color: _dragging ? p.cyan : p.muted,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ],
                           ),
                         ),
                       ),
                     ],
+
+                    // Staged Selection Tray
                     if (st.stagedPaths.isNotEmpty) ...[
                       const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          Text(
-                            'Selected (${st.stagedPaths.length})',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: p.muted,
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: p.primary.withValues(alpha: p.isDark ? 0.14 : 0.08),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: p.primary.withValues(alpha: 0.35)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(LucideIcons.layers, size: 15, color: p.cyan),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    '${st.stagedPaths.length} ready — tap a device below to send',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.text,
+                                    ),
+                                  ),
+                                ),
+                                InkWell(
+                                  onTap: () => ref
+                                      .read(engineControllerProvider.notifier)
+                                      .clearStagedPaths(),
+                                  child: Text(
+                                    'Clear',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: p.danger,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          const Spacer(),
-                          TextButton(
-                            onPressed: () => ref
-                                .read(engineControllerProvider.notifier)
-                                .clearStagedPaths(),
-                            child: const Text('Clear'),
-                          ),
-                        ],
-                      ),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: st.stagedPaths.map((fp) {
-                          return InputChip(
-                            label: Text(
-                              path_lib.basename(fp),
-                              overflow: TextOverflow.ellipsis,
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: st.stagedPaths.map((fp) {
+                                return InputChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    path_lib.basename(fp),
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  onDeleted: () => ref
+                                      .read(engineControllerProvider.notifier)
+                                      .removeStagedPath(fp),
+                                );
+                              }).toList(),
                             ),
-                            onDeleted: () => ref
-                                .read(engineControllerProvider.notifier)
-                                .removeStagedPath(fp),
-                          );
-                        }).toList(),
+                          ],
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
+
               const SizedBox(height: 18),
+
+              // Nearby Section Header + Refresh + Unified QR + Manual IP
               Row(
                 children: [
                   const Text(
                     'Nearby',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                   ),
+                  const SizedBox(width: 8),
+                  if (st.peers.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: p.emerald.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        '${st.peers.length}',
+                        style: AppTheme.mono(size: 11.5, weight: FontWeight.w700, color: p.emerald),
+                      ),
+                    ),
                   if (_connecting) ...[
                     const SizedBox(width: 10),
-                    const SizedBox(
+                    SizedBox(
                       width: 14,
                       height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: p.cyan),
                     ),
                   ],
                   const Spacer(),
-                  if (PlatformBridge.isMobile) ...[
-                    OutlinedButton.icon(
-                      onPressed: _openQrScanner,
-                      icon: const Icon(LucideIcons.scanLine, size: 15),
-                      label: const Text('Scan QR'),
+                  IconButton.outlined(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Scan Again',
+                    onPressed: st.refreshingPeers
+                        ? null
+                        : () {
+                            HapticFeedback.lightImpact();
+                            ref.read(engineControllerProvider.notifier).refreshDiscovery();
+                          },
+                    icon: st.refreshingPeers
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: p.cyan),
+                          )
+                        : const Icon(LucideIcons.refreshCw, size: 15),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    onPressed: () => openQrHubSheet(
+                      context,
+                      initialTab: PlatformBridge.isMobile ? 1 : 0,
+                      onConnectPeer: (ip, port, fp) =>
+                          _connectAndSend(ip: ip, port: port, pinnedFp: fp),
                     ),
-                    const SizedBox(width: 8),
-                  ],
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                    icon: Icon(
+                      PlatformBridge.isMobile ? LucideIcons.scanLine : LucideIcons.qrCode,
+                      size: 15,
+                      color: p.cyan,
+                    ),
+                    label: Text(PlatformBridge.isMobile ? 'QR' : 'My QR'),
+                  ),
+                  const SizedBox(width: 6),
                   OutlinedButton.icon(
                     onPressed: _showManualIpDialog,
-                    icon: const Icon(LucideIcons.hash, size: 15),
-                    label: const Text('Manual IP'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                    icon: Icon(LucideIcons.hash, size: 15, color: p.primary),
+                    label: const Text('IP'),
                   ),
                 ],
               ),
+
               const SizedBox(height: 10),
+
               if (st.peers.isEmpty)
                 SurfaceCard(
-                  padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 16),
+                  padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
                   child: Column(
                     children: [
-                      Icon(LucideIcons.wifi, size: 24, color: p.muted),
-                      const SizedBox(height: 10),
+                      TickerMode(
+                        enabled: animateScan,
+                        child: SizedBox(
+                          width: 78,
+                          height: 78,
+                          child: AnimatedBuilder(
+                            animation: _scanCtrl,
+                            builder: (_, child) {
+                              final t = _scanCtrl.value;
+                              return Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Container(
+                                    width: 42 + 34 * t,
+                                    height: 42 + 34 * t,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: p.cyan.withValues(alpha: (1 - t) * 0.55),
+                                        width: 1.6,
+                                      ),
+                                    ),
+                                  ),
+                                  child!,
+                                ],
+                              );
+                            },
+                            child: TintedIconBadge(
+                              icon: LucideIcons.wifi,
+                              color: p.cyan,
+                              size: 44,
+                              iconSize: 20,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Scanning local network...',
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 4),
                       Text(
-                        'Searching local network',
-                        style: TextStyle(color: p.muted, fontSize: 13.5),
+                        'Keep both devices on the same Wi-Fi or hotspot, or pair with QR / IP.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: p.muted, fontSize: 12.5),
                       ),
                     ],
                   ),
@@ -447,39 +666,37 @@ class _SendScreenState extends ConsumerState<SendScreen> {
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: st.peers.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
                   itemBuilder: (_, i) {
                     final peer = st.peers[i];
                     final isConnected = st.appSessions.any(
                       (s) => s.peerIp == peer.ip && s.peerPort == peer.port,
                     );
+                    final accent = isConnected ? p.emerald : osAccentColor(peer.os, p);
                     return SurfaceCard(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      borderColor: isConnected ? p.emerald.withValues(alpha: 0.45) : null,
+                      borderColor: isConnected ? p.emerald.withValues(alpha: 0.5) : null,
+                      glowColor: isConnected ? p.emerald : null,
+                      tintColor: isConnected ? p.emerald : null,
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => _connectAndSend(
-                          ip: peer.ip,
-                          port: peer.port,
-                          pinnedFp: peer.certFingerprintSha256.isEmpty
-                              ? null
-                              : peer.certFingerprintSha256,
-                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          _connectAndSend(
+                            ip: peer.ip,
+                            port: peer.port,
+                            pinnedFp: peer.certFingerprintSha256.isEmpty
+                                ? null
+                                : peer.certFingerprintSha256,
+                          );
+                        },
                         child: Row(
                           children: [
-                            Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: p.surfaceAlt,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: p.border),
-                              ),
-                              child: Icon(
-                                osIcon(peer.os),
-                                size: 18,
-                                color: isConnected ? p.emerald : p.primary,
-                              ),
+                            TintedIconBadge(
+                              icon: osIcon(peer.os),
+                              color: accent,
+                              size: 42,
+                              iconSize: 20,
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -488,11 +705,14 @@ class _SendScreenState extends ConsumerState<SendScreen> {
                                 children: [
                                   Text(
                                     peer.alias,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14.5,
                                     ),
                                   ),
+                                  const SizedBox(height: 2),
                                   Text(
                                     '${osLabel(peer.os)} · ${peer.ip}',
                                     style: AppTheme.mono(size: 12, color: p.muted),
@@ -503,7 +723,21 @@ class _SendScreenState extends ConsumerState<SendScreen> {
                             if (isConnected)
                               StatusDotPill(label: 'Connected', color: p.emerald)
                             else
-                              Icon(LucideIcons.chevronRight, size: 18, color: p.muted),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: p.primary.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  st.stagedPaths.isNotEmpty ? 'Send' : 'Connect',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.primary,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -543,40 +777,80 @@ class _SendScreenState extends ConsumerState<SendScreen> {
   }
 }
 
-class _QuickActionChip extends StatelessWidget {
-  const _QuickActionChip({
+class _ActionTile extends StatelessWidget {
+  const _ActionTile({
     required this.icon,
     required this.label,
+    required this.subtitle,
+    required this.color,
     required this.onTap,
   });
 
   final IconData icon;
   final String label;
+  final String subtitle;
+  final Color color;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: p.surfaceAlt,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: p.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: p.primary),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(15),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Ink(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                color.withValues(alpha: p.isDark ? 0.16 : 0.11),
+                p.surfaceAlt.withValues(alpha: p.isDark ? 0.72 : 0.85),
+              ],
             ),
-          ],
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: color.withValues(alpha: 0.28)),
+          ),
+          child: Row(
+            children: [
+              TintedIconBadge(
+                icon: icon,
+                color: color,
+                size: 36,
+                iconSize: 18,
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

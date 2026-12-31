@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use anyhow::{anyhow, Result};
-use core_protocol::brand::PROTOCOL_VERSION;
+use core_protocol::brand::{DEFAULT_APP_PORT, DEFAULT_WEB_SHARE_PORT, PROTOCOL_VERSION};
 use core_protocol::types::{
     is_likely_url, BatchSummary, DeviceInfo, DeviceOs, DiscoveredPeer, FileCategory, FileOfferItem,
     HistoryItem, HistoryKind, NetworkAdapterInfo, QrPairingPayload, ReceiveMode, SessionSseEvent,
@@ -66,6 +66,26 @@ impl LocalShareEngine {
         let cfg = match store.load_config()? {
             Some(mut loaded) => {
                 loaded.data_dir = data_dir.clone();
+                let mut migrated = false;
+                if loaded.alias.trim().is_empty()
+                    || loaded.alias.eq_ignore_ascii_case("localhost")
+                    || loaded.alias.eq_ignore_ascii_case("unknown")
+                {
+                    loaded.alias = default_alias.clone();
+                    migrated = true;
+                }
+                // Migrate legacy 53317/53318 ports away from LocalSend collision range
+                if loaded.app_port == 53317 {
+                    loaded.app_port = DEFAULT_APP_PORT;
+                    migrated = true;
+                }
+                if loaded.web_share_port == 53318 {
+                    loaded.web_share_port = DEFAULT_WEB_SHARE_PORT;
+                    migrated = true;
+                }
+                if migrated {
+                    let _ = store.save_config(&loaded);
+                }
                 loaded
             }
             None => {
@@ -160,7 +180,9 @@ impl LocalShareEngine {
             None
         };
 
-        let local_addr = spawn_listener(bind_addr, router, tls_cfg, cancel.clone()).await?;
+        let local_addr =
+            spawn_listener_with_fallback(bind_addr.ip(), cfg.app_port, router, tls_cfg, cancel.clone())
+                .await?;
         *self.app_bound_port.write().unwrap() = local_addr.port();
         *self.app_server_cancel.write().unwrap() = Some(cancel);
 
@@ -228,7 +250,9 @@ impl LocalShareEngine {
         bind_ip_override: Option<String>,
         port_override: Option<u16>,
     ) -> Result<WebShareStateSnapshot> {
-        self.stop_web_share();
+        // Silently cancel any prior listener without emitting a spurious Stopped event
+        // (avoids Android foreground-service start/stop race).
+        self.stop_web_share_internal(false);
 
         let cfg = self.config.read().unwrap().clone();
         let display_ip = bind_ip_override
@@ -237,11 +261,9 @@ impl LocalShareEngine {
             .unwrap_or_else(|| primary_lan_ip(None));
         let port = port_override.unwrap_or(cfg.web_share_port);
 
-        let bind_addr = match bind_ip_override.as_deref() {
-            Some(ip_s) if !ip_s.is_empty() && ip_s != "0.0.0.0" => {
-                SocketAddr::new(ip_s.parse::<IpAddr>()?, port)
-            }
-            _ => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+        let bind_ip_addr = match bind_ip_override.as_deref() {
+            Some(ip_s) if !ip_s.is_empty() && ip_s != "0.0.0.0" => ip_s.parse::<IpAddr>()?,
+            _ => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         };
 
         let cancel = CancellationToken::new();
@@ -268,7 +290,9 @@ impl LocalShareEngine {
             None
         };
 
-        let local_addr = spawn_listener(bind_addr, router, tls_cfg, cancel.clone()).await?;
+        let local_addr =
+            spawn_listener_with_fallback(bind_ip_addr, port, router, tls_cfg, cancel.clone())
+                .await?;
         *self.web_share.write().unwrap() = Some(WebShareHandle {
             cancel,
             bind_ip: display_ip,
@@ -284,14 +308,20 @@ impl LocalShareEngine {
     }
 
     pub fn stop_web_share(&self) -> WebShareStateSnapshot {
+        self.stop_web_share_internal(true)
+    }
+
+    fn stop_web_share_internal(&self, emit_event: bool) -> WebShareStateSnapshot {
         if let Some(handle) = self.web_share.write().unwrap().take() {
             handle.cancel.cancel();
         }
         self.sessions.close_all_web_sessions("Web Share stopped");
         let snap = self.web_share_snapshot();
-        let _ = self
-            .events_tx
-            .send(EngineEvent::WebShareChanged { state: snap.clone() });
+        if emit_event {
+            let _ = self
+                .events_tx
+                .send(EngineEvent::WebShareChanged { state: snap.clone() });
+        }
         snap
     }
 
@@ -616,6 +646,10 @@ impl LocalShareEngine {
         self.discovery.list_peers()
     }
 
+    pub fn trigger_discovery_refresh(&self) {
+        self.discovery.trigger_refresh();
+    }
+
     pub fn upsert_native_discovered_peer(&self, peer: DiscoveredPeer) {
         self.discovery.upsert_peer(peer);
     }
@@ -790,8 +824,8 @@ fn empty_web_share_snapshot() -> WebShareStateSnapshot {
     WebShareStateSnapshot {
         running: false,
         bind_ip: "127.0.0.1".to_string(),
-        port: 53318,
-        url: "http://127.0.0.1:53318".to_string(),
+        port: DEFAULT_WEB_SHARE_PORT,
+        url: format!("http://127.0.0.1:{DEFAULT_WEB_SHARE_PORT}"),
         pin: "0000".to_string(),
         require_pin: true,
         use_https: false,
@@ -799,4 +833,40 @@ fn empty_web_share_snapshot() -> WebShareStateSnapshot {
         connected_clients: Vec::new(),
         shared_files: Vec::new(),
     }
+}
+
+/// Try binding `desired_port`; if occupied (e.g. another app owns it), automatically
+/// probe nearby fallback ports before falling back to an OS-assigned port (`0`).
+async fn spawn_listener_with_fallback(
+    ip: IpAddr,
+    desired_port: u16,
+    router: axum::Router,
+    tls_cfg: Option<Arc<rustls::ServerConfig>>,
+    cancel: CancellationToken,
+) -> Result<SocketAddr> {
+    let mut candidates = vec![desired_port];
+    if desired_port != 0 {
+        for offset in [10u16, 20, 30, 40] {
+            if let Some(p) = desired_port.checked_add(offset) {
+                candidates.push(p);
+            }
+        }
+        candidates.push(0);
+    }
+
+    let mut last_err = None;
+    for port in candidates {
+        match spawn_listener(
+            SocketAddr::new(ip, port),
+            router.clone(),
+            tls_cfg.clone(),
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(addr) => return Ok(addr),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("Failed to bind local listener")))
 }

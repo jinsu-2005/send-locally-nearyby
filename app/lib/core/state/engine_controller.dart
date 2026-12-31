@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../platform/platform_bridge.dart';
+import '../config/brand_config.dart';
 import '../models/engine_models.dart';
 import '../rust_bridge/api.dart' as rust;
 import '../rust_bridge/frb_generated.dart';
@@ -17,7 +18,7 @@ class AppEngineState {
     this.initError,
     this.config,
     this.primaryIp = '127.0.0.1',
-    this.appPort = 53317,
+    this.appPort = BrandConfig.defaultAppPort,
     this.adapters = const [],
     this.qrPairingJson = '',
     this.peers = const [],
@@ -32,6 +33,8 @@ class AppEngineState {
     this.themeMode = ThemeMode.dark,
     this.stagedPaths = const [],
     this.hotspot,
+    this.windowVisible = true,
+    this.refreshingPeers = false,
     this.toastMessage,
   });
 
@@ -55,7 +58,12 @@ class AppEngineState {
   final ThemeMode themeMode;
   final List<String> stagedPaths;
   final NativeHotspotInfo? hotspot;
+  final bool windowVisible;
+  final bool refreshingPeers;
   final String? toastMessage;
+
+  bool get hasLanConnection =>
+      primaryIp.isNotEmpty && primaryIp != '127.0.0.1' && primaryIp != '0.0.0.0';
 
   List<ActiveSessionModel> get appSessions =>
       activeSessions.where((s) => !s.isWebClient).toList();
@@ -89,6 +97,8 @@ class AppEngineState {
     List<String>? stagedPaths,
     NativeHotspotInfo? hotspot,
     bool clearHotspot = false,
+    bool? windowVisible,
+    bool? refreshingPeers,
     String? toastMessage,
     bool clearToast = false,
   }) {
@@ -113,6 +123,8 @@ class AppEngineState {
       themeMode: themeMode ?? this.themeMode,
       stagedPaths: stagedPaths ?? this.stagedPaths,
       hotspot: clearHotspot ? null : (hotspot ?? this.hotspot),
+      windowVisible: windowVisible ?? this.windowVisible,
+      refreshingPeers: refreshingPeers ?? this.refreshingPeers,
       toastMessage: clearToast ? null : (toastMessage ?? this.toastMessage),
     );
   }
@@ -131,6 +143,23 @@ class EngineController extends StateNotifier<AppEngineState> {
   StreamSubscription<String>? _rustEventsSub;
   StreamSubscription<Map<String, dynamic>>? _nativeEventsSub;
   bool _rustInited = false;
+  bool _fgsLastActive = false;
+  String _fgsLastSubtitle = '';
+
+  String _cleanErr(Object e) {
+    final s = e.toString();
+    return s
+        .replaceFirst('AnyhowException(', '')
+        .replaceFirst('Exception: ', '')
+        .replaceAll(RegExp(r'\)$'), '')
+        .trim();
+  }
+
+  void setWindowVisible(bool visible) {
+    if (state.windowVisible != visible) {
+      state = state.copyWith(windowVisible: visible);
+    }
+  }
 
   Future<void> bootstrap() async {
     if (state.initialized) return;
@@ -175,7 +204,7 @@ class EngineController extends StateNotifier<AppEngineState> {
       await refreshHistory();
       state = state.copyWith(initialized: true, initializing: false);
     } catch (e) {
-      state = state.copyWith(initializing: false, initError: e.toString());
+      state = state.copyWith(initializing: false, initError: _cleanErr(e));
     }
   }
 
@@ -268,11 +297,20 @@ class EngineController extends StateNotifier<AppEngineState> {
               map['progress'] as Map<String, dynamic>,
             );
             final nextMap = Map<String, TransferProgressModel>.from(state.activeTransfers);
+            final wasEmpty = nextMap.isEmpty;
             if (prog.status == 'completed' ||
                 prog.status == 'cancelled' ||
                 prog.status == 'failed') {
               nextMap.remove(prog.transferId);
               if (prog.status == 'completed' && prog.direction == 'incoming') {
+                if (Platform.isAndroid && prog.savedPath != null && prog.savedPath!.isNotEmpty) {
+                  unawaited(
+                    PlatformBridge.instance.scanAndroidMediaFile(
+                      prog.savedPath!,
+                      category: prog.category,
+                    ),
+                  );
+                }
                 PlatformBridge.instance.showNotification(
                   'Received ${prog.fileName}',
                   'Saved from ${prog.peerAlias}',
@@ -282,7 +320,10 @@ class EngineController extends StateNotifier<AppEngineState> {
               nextMap[prog.transferId] = prog;
             }
             state = state.copyWith(activeTransfers: nextMap);
-            _syncForegroundService();
+            // Only sync FGS on active-set empty<->non-empty transitions (never spam every progress tick!)
+            if (wasEmpty != nextMap.isEmpty) {
+              _syncForegroundService();
+            }
             break;
 
           case 'text_received':
@@ -336,7 +377,7 @@ class EngineController extends StateNotifier<AppEngineState> {
           alias: (evt['alias'] as String?) ?? 'Nearby Device',
           os: (evt['os'] as String?) ?? 'unknown',
           ip: (evt['ip'] as String?) ?? '',
-          port: (evt['port'] as num?)?.toInt() ?? 53317,
+          port: (evt['port'] as num?)?.toInt() ?? BrandConfig.defaultAppPort,
           fingerprint: (evt['fingerprint'] as String?) ?? '',
           source: (evt['source'] as String?) ?? 'native_bonjour',
         ));
@@ -365,13 +406,37 @@ class EngineController extends StateNotifier<AppEngineState> {
         : state.webShare.running
             ? 'Web Share active on ${state.webShare.url}'
             : 'Connected to ${state.appSessions.length} peer(s)';
+    // Strict deduplication so Android FGS never receives redundant rapid start/stop races!
+    if (active == _fgsLastActive && (!active || sub == _fgsLastSubtitle)) {
+      return;
+    }
+    _fgsLastActive = active;
+    _fgsLastSubtitle = sub;
     unawaited(PlatformBridge.instance.setActiveTransferService(active, subtitle: sub));
   }
 
   Future<void> refreshStatus() async {
     if (!state.initialized) return;
-    final jsonStr = await rust.getStatusJson();
-    _applyBootstrapJson(jsonStr);
+    try {
+      final jsonStr = await rust.getStatusJson();
+      _applyBootstrapJson(jsonStr);
+    } catch (_) {}
+  }
+
+  Future<void> refreshDiscovery() async {
+    if (!state.initialized || state.refreshingPeers) return;
+    state = state.copyWith(refreshingPeers: true);
+    try {
+      await rust.refreshDiscovery();
+      await PlatformBridge.instance.refreshNativeBonjour();
+      await refreshStatus();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        state = state.copyWith(refreshingPeers: false);
+      }
+    }
   }
 
   // ---------------- Sessions & Transfers ----------------
@@ -431,17 +496,21 @@ class EngineController extends StateNotifier<AppEngineState> {
       }
       return sess;
     } catch (e) {
-      notifyToast(e.toString().replaceFirst('AnyhowException(', '').replaceAll(')', ''));
+      notifyToast('Connection failed: ${_cleanErr(e)}');
       return null;
     }
   }
 
   Future<void> respondToIncoming(String sessionId, bool accept) async {
-    await rust.respondToIncomingSession(sessionId: sessionId, accept: accept);
-    state = state.copyWith(clearPendingRequest: true);
+    try {
+      await rust.respondToIncomingSession(sessionId: sessionId, accept: accept);
+      state = state.copyWith(clearPendingRequest: true);
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
-  /// Sends files/folders (including zero-copy Android `content://` SAF FDs!) over an intact session.
+  /// Sends files/folders/APKs (including zero-copy Android `content://` SAF FDs!) over an intact session.
   Future<void> sendItemsInSession(String sessionId, List<String> paths) async {
     if (paths.isEmpty) return;
     try {
@@ -465,7 +534,7 @@ class EngineController extends StateNotifier<AppEngineState> {
         await rust.sendPathsInSession(sessionId: sessionId, paths: regularPaths);
       }
     } catch (e) {
-      notifyToast('Send failed: $e');
+      notifyToast('Send failed: ${_cleanErr(e)}');
     }
   }
 
@@ -486,43 +555,59 @@ class EngineController extends StateNotifier<AppEngineState> {
       next[sessionId] = list;
       state = state.copyWith(sessionMessages: next);
     } catch (e) {
-      notifyToast('Failed to send text: $e');
+      notifyToast('Failed to send text: ${_cleanErr(e)}');
     }
   }
 
   Future<void> disconnectSession(String sessionId) async {
-    await rust.disconnectSession(sessionId: sessionId);
+    try {
+      await rust.disconnectSession(sessionId: sessionId);
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> pauseTransfer(String transferId) async {
-    await rust.pauseTransfer(transferId: transferId);
-    final cur = state.activeTransfers[transferId];
-    if (cur != null) {
-      final next = Map<String, TransferProgressModel>.from(state.activeTransfers);
-      next[transferId] = TransferProgressModel(
-        transferId: cur.transferId,
-        sessionId: cur.sessionId,
-        fileId: cur.fileId,
-        fileName: cur.fileName,
-        peerAlias: cur.peerAlias,
-        direction: cur.direction,
-        bytesTransferred: cur.bytesTransferred,
-        totalBytes: cur.totalBytes,
-        speedBytesPerSec: 0,
-        etaSeconds: cur.etaSeconds,
-        status: 'paused',
-        category: cur.category,
-      );
-      state = state.copyWith(activeTransfers: next);
+    try {
+      await rust.pauseTransfer(transferId: transferId);
+      final cur = state.activeTransfers[transferId];
+      if (cur != null) {
+        final next = Map<String, TransferProgressModel>.from(state.activeTransfers);
+        next[transferId] = TransferProgressModel(
+          transferId: cur.transferId,
+          sessionId: cur.sessionId,
+          fileId: cur.fileId,
+          fileName: cur.fileName,
+          peerAlias: cur.peerAlias,
+          direction: cur.direction,
+          bytesTransferred: cur.bytesTransferred,
+          totalBytes: cur.totalBytes,
+          speedBytesPerSec: 0,
+          etaSeconds: cur.etaSeconds,
+          status: 'paused',
+          category: cur.category,
+        );
+        state = state.copyWith(activeTransfers: next);
+      }
+    } catch (e) {
+      notifyToast(_cleanErr(e));
     }
   }
 
   Future<void> resumeTransfer(String transferId) async {
-    await rust.resumeTransfer(transferId: transferId);
+    try {
+      await rust.resumeTransfer(transferId: transferId);
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> cancelTransfer(String transferId) async {
-    await rust.cancelTransfer(transferId: transferId);
+    try {
+      await rust.cancelTransfer(transferId: transferId);
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   // ---------------- Web Share ----------------
@@ -538,50 +623,74 @@ class EngineController extends StateNotifier<AppEngineState> {
       state = state.copyWith(webShare: ws);
       _syncForegroundService();
     } catch (e) {
-      notifyToast('Web Share error: $e');
+      notifyToast('Web Share error: ${_cleanErr(e)}');
     }
   }
 
   Future<void> setWebShareMode(String mode) async {
-    final jsonStr = await rust.setWebShareMode(mode: mode);
-    state = state.copyWith(
-      webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
-    );
+    try {
+      final jsonStr = await rust.setWebShareMode(mode: mode);
+      state = state.copyWith(
+        webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
+      );
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> regenerateWebPin() async {
-    final jsonStr = await rust.regenerateWebPin();
-    state = state.copyWith(
-      webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
-    );
+    try {
+      final jsonStr = await rust.regenerateWebPin();
+      state = state.copyWith(
+        webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
+      );
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> kickWebClient(String sessionId) async {
-    final jsonStr = await rust.kickWebClient(sessionId: sessionId);
-    state = state.copyWith(
-      webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
-    );
+    try {
+      final jsonStr = await rust.kickWebClient(sessionId: sessionId);
+      state = state.copyWith(
+        webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
+      );
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> sharePathsOnWeb(List<String> paths) async {
     if (paths.isEmpty) return;
-    final jsonStr = await rust.sharePathsOnWeb(paths: paths);
-    state = state.copyWith(
-      webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
-    );
+    try {
+      final jsonStr = await rust.sharePathsOnWeb(paths: paths);
+      state = state.copyWith(
+        webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
+      );
+    } catch (e) {
+      notifyToast('Unable to add files: ${_cleanErr(e)}');
+    }
   }
 
   Future<void> removeWebSharedFile(String fileId) async {
-    final jsonStr = await rust.removeWebSharedFile(fileId: fileId);
-    state = state.copyWith(
-      webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
-    );
+    try {
+      final jsonStr = await rust.removeWebSharedFile(fileId: fileId);
+      state = state.copyWith(
+        webShare: WebShareStateModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>),
+      );
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> sendTextOnWeb(String content) async {
     if (content.trim().isEmpty) return;
-    await rust.sendTextOnWeb(content: content.trim());
-    notifyToast('Sent to connected browsers');
+    try {
+      await rust.sendTextOnWeb(content: content.trim());
+      notifyToast('Sent to connected browsers');
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   // ---------------- Settings, History & Diagnostics ----------------
@@ -602,66 +711,94 @@ class EngineController extends StateNotifier<AppEngineState> {
     bool? webShareHttps,
     String? selectedBindIp,
   }) async {
-    final jsonStr = await rust.updateSettings(
-      alias: alias,
-      saveDir: saveDir,
-      organizeByType: organizeByType,
-      receiveMode: receiveMode,
-      appPort: appPort,
-      webSharePort: webSharePort,
-      tlsEnabled: tlsEnabled,
-      requirePin: requirePin,
-      webShareHttps: webShareHttps,
-      selectedBindIp: selectedBindIp,
-    );
-    final cfg = EngineConfigModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
-    state = state.copyWith(config: cfg);
-    await refreshStatus();
+    try {
+      final jsonStr = await rust.updateSettings(
+        alias: alias,
+        saveDir: saveDir,
+        organizeByType: organizeByType,
+        receiveMode: receiveMode,
+        appPort: appPort,
+        webSharePort: webSharePort,
+        tlsEnabled: tlsEnabled,
+        requirePin: requirePin,
+        webShareHttps: webShareHttps,
+        selectedBindIp: selectedBindIp,
+      );
+      final cfg = EngineConfigModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+      state = state.copyWith(config: cfg);
+      await refreshStatus();
+    } catch (e) {
+      notifyToast('Settings error: ${_cleanErr(e)}');
+    }
   }
 
   Future<void> refreshHistory({String? filter, String? query}) async {
-    final nextFilter = filter ?? state.historyFilter;
-    final nextQuery = query ?? state.historyQuery;
-    final jsonStr = await rust.listHistory(
-      limit: 200,
-      filterKind: nextFilter == 'all' ? null : nextFilter,
-      query: nextQuery.isEmpty ? null : nextQuery,
-    );
-    final list = (jsonDecode(jsonStr) as List<dynamic>)
-        .map((e) => HistoryItemModel.fromJson(e as Map<String, dynamic>))
-        .toList();
-    state = state.copyWith(
-      history: list,
-      historyFilter: nextFilter,
-      historyQuery: nextQuery,
-    );
+    try {
+      final nextFilter = filter ?? state.historyFilter;
+      final nextQuery = query ?? state.historyQuery;
+      final jsonStr = await rust.listHistory(
+        limit: 200,
+        filterKind: nextFilter == 'all' ? null : nextFilter,
+        query: nextQuery.isEmpty ? null : nextQuery,
+      );
+      final list = (jsonDecode(jsonStr) as List<dynamic>)
+          .map((e) => HistoryItemModel.fromJson(e as Map<String, dynamic>))
+          .toList();
+      state = state.copyWith(
+        history: list,
+        historyFilter: nextFilter,
+        historyQuery: nextQuery,
+      );
+    } catch (_) {}
   }
 
   Future<void> deleteHistoryItem(String id) async {
-    await rust.deleteHistoryItem(id: id);
-    await refreshHistory();
+    try {
+      await rust.deleteHistoryItem(id: id);
+      await refreshHistory();
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
   Future<void> clearHistory() async {
-    await rust.clearHistory();
-    await refreshHistory();
+    try {
+      await rust.clearHistory();
+      await refreshHistory();
+    } catch (e) {
+      notifyToast(_cleanErr(e));
+    }
   }
 
-  Future<DiagnosticsReportModel> runDiagnostics() async {
-    final jsonStr = await rust.runDiagnostics();
-    return DiagnosticsReportModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+  Future<DiagnosticsReportModel?> runDiagnostics() async {
+    try {
+      final jsonStr = await rust.runDiagnostics();
+      return DiagnosticsReportModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+    } catch (e) {
+      notifyToast('Diagnostics failed: ${_cleanErr(e)}');
+      return null;
+    }
   }
 
   Future<void> toggleLocalHotspot(bool enable) async {
-    if (!enable) {
-      await PlatformBridge.instance.stopLocalHotspot();
-      state = state.copyWith(clearHotspot: true);
-      return;
-    }
-    final info = await PlatformBridge.instance.startLocalHotspot();
-    state = state.copyWith(hotspot: info);
-    if (!info.active && info.note != null) {
-      notifyToast(info.note!);
+    try {
+      if (!enable) {
+        await PlatformBridge.instance.stopLocalHotspot();
+        state = state.copyWith(clearHotspot: true);
+        await refreshStatus();
+        return;
+      }
+      final info = await PlatformBridge.instance.startLocalHotspot();
+      state = state.copyWith(hotspot: info);
+      if (info.active) {
+        notifyToast('Direct Hotspot live: ${info.ssid}');
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await refreshStatus();
+      } else if (info.note != null) {
+        notifyToast(info.note!);
+      }
+    } catch (e) {
+      notifyToast('Hotspot error: ${_cleanErr(e)}');
     }
   }
 
@@ -676,6 +813,7 @@ class EngineController extends StateNotifier<AppEngineState> {
   void disposeController() {
     _rustEventsSub?.cancel();
     _nativeEventsSub?.cancel();
+    unawaited(PlatformBridge.instance.stopLocalHotspot());
     unawaited(PlatformBridge.instance.stopNativeBonjour());
     unawaited(rust.shutdownEngine());
   }

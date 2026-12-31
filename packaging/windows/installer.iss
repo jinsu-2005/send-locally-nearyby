@@ -19,6 +19,9 @@ OutputBaseFilename=LocalShare-Windows-x64-Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+CloseApplications=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -39,9 +42,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""{#MyAppName} (Inbound)"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes profile=any"; Flags: runhidden; Tasks: firewall
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""{#MyAppName} TCP Ports"" dir=in action=allow protocol=TCP localport=53317,53318 enable=yes profile=any"; Flags: runhidden; Tasks: firewall
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""{#MyAppName} UDP Discovery"" dir=in action=allow protocol=UDP localport=5353,53319 enable=yes profile=any"; Flags: runhidden; Tasks: firewall
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""{#MyAppName} TCP Ports"" dir=in action=allow protocol=TCP localport=54517,54518 enable=yes profile=any"; Flags: runhidden; Tasks: firewall
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""{#MyAppName} UDP Discovery"" dir=in action=allow protocol=UDP localport=5353,54519 enable=yes profile=any"; Flags: runhidden; Tasks: firewall
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: runasoriginaluser nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""{#MyAppName} (Inbound)"""; Flags: runhidden; RunOnceId: "RemoveFwApp"

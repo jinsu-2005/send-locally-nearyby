@@ -52,6 +52,9 @@ Future<void> upsertNativePeer({
 Future<void> removeNativePeer({required String deviceId}) =>
     RustLib.instance.api.crateApiRemoveNativePeer(deviceId: deviceId);
 
+Future<void> refreshDiscovery() =>
+    RustLib.instance.api.crateApiRefreshDiscovery();
+
 Future<String> connectToPeer({
   required String ip,
   required int port,

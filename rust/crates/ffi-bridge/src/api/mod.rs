@@ -13,7 +13,14 @@ static ENGINE: OnceLock<Mutex<Option<Arc<LocalShareEngine>>>> = OnceLock::new();
 
 fn rt() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
+        // Bound worker threads to 2..4 to keep idle & active desktop RAM ultra-low
+        // while easily saturating gigabit / Wi-Fi 6/7 LAN speeds.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(2);
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .max_blocking_threads(8)
             .enable_all()
             .thread_name("localshare-rt")
             .build()
@@ -144,6 +151,12 @@ pub async fn upsert_native_peer(
 pub async fn remove_native_peer(device_id: String) -> Result<()> {
     let eng = get_engine().await?;
     eng.remove_native_discovered_peer(&device_id);
+    Ok(())
+}
+
+pub async fn refresh_discovery() -> Result<()> {
+    let eng = get_engine().await?;
+    eng.trigger_discovery_refresh();
     Ok(())
 }
 

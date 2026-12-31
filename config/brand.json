@@ -11,8 +11,9 @@
   "mdnsServiceType": "_localshare._tcp",
   "mdnsServiceTypeLocal": "_localshare._tcp.local.",
   "defaultSaveFolderName": "LocalShare",
-  "defaultAppPort": 53317,
-  "defaultWebSharePort": 53318,
+  "defaultAppPort": 54517,
+  "defaultWebSharePort": 54518,
+  "defaultDiscoveryPort": 54519,
   "protocolVersion": "1",
   "githubRepo": "jinsu-2005/send-locally-nearyby",
   "version": "0.1.0"

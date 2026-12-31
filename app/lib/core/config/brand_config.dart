@@ -14,8 +14,9 @@ class BrandConfig {
   static const String linuxAppId = 'org.localshare.app';
   static const String mdnsServiceType = '_localshare._tcp';
   static const String defaultSaveFolderName = 'LocalShare';
-  static const int defaultAppPort = 53317;
-  static const int defaultWebSharePort = 53318;
+  static const int defaultAppPort = 54517;
+  static const int defaultWebSharePort = 54518;
+  static const int defaultDiscoveryPort = 54519;
   static const String protocolVersion = '1';
   static const String githubRepo = 'jinsu-2005/send-locally-nearyby';
   static const String version = '0.1.0';

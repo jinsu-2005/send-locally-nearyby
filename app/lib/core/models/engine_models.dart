@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import '../config/brand_config.dart';
+
 class EngineConfigModel {
   const EngineConfigModel({
     required this.deviceId,
@@ -36,8 +38,8 @@ class EngineConfigModel {
       saveDir: (j['save_dir'] as String?) ?? '',
       organizeByType: (j['organize_by_type'] as bool?) ?? true,
       receiveMode: (j['receive_mode'] as String?) ?? 'ask',
-      appPort: (j['app_port'] as num?)?.toInt() ?? 53317,
-      webSharePort: (j['web_share_port'] as num?)?.toInt() ?? 53318,
+      appPort: (j['app_port'] as num?)?.toInt() ?? BrandConfig.defaultAppPort,
+      webSharePort: (j['web_share_port'] as num?)?.toInt() ?? BrandConfig.defaultWebSharePort,
       webShareMode: (j['web_share_mode'] as String?) ?? 'two_way',
       tlsEnabled: (j['tls_enabled'] as bool?) ?? true,
       requirePin: (j['require_pin'] as bool?) ?? true,
@@ -98,7 +100,7 @@ class DiscoveredPeerModel {
       alias: (j['alias'] as String?) ?? 'Device',
       os: (j['os'] as String?) ?? 'unknown',
       ip: (j['ip'] as String?) ?? '',
-      port: (j['port'] as num?)?.toInt() ?? 53317,
+      port: (j['port'] as num?)?.toInt() ?? BrandConfig.defaultAppPort,
       certFingerprintSha256: (j['cert_fingerprint_sha256'] as String?) ?? '',
       discoverySource: (j['discovery_source'] as String?) ?? 'mdns',
     );
@@ -143,7 +145,7 @@ class ActiveSessionModel {
       peerAlias: (j['peer_alias'] as String?) ?? 'Peer',
       peerOs: (j['peer_os'] as String?) ?? 'unknown',
       peerIp: (j['peer_ip'] as String?) ?? '',
-      peerPort: (j['peer_port'] as num?)?.toInt() ?? 53317,
+      peerPort: (j['peer_port'] as num?)?.toInt() ?? BrandConfig.defaultAppPort,
       verificationCode: (j['verification_code'] as String?) ?? '',
       approvalState: (j['approval_state'] as String?) ?? 'accepted',
       offeredFilesCount: (j['offered_files_count'] as num?)?.toInt() ?? 0,
@@ -243,8 +245,8 @@ class WebShareStateModel {
   static const empty = WebShareStateModel(
     running: false,
     bindIp: '127.0.0.1',
-    port: 53318,
-    url: 'http://127.0.0.1:53318',
+    port: BrandConfig.defaultWebSharePort,
+    url: 'http://127.0.0.1:${BrandConfig.defaultWebSharePort}',
     pin: '0000',
     requirePin: true,
     useHttps: false,
@@ -257,7 +259,7 @@ class WebShareStateModel {
     return WebShareStateModel(
       running: (j['running'] as bool?) ?? false,
       bindIp: (j['bind_ip'] as String?) ?? '127.0.0.1',
-      port: (j['port'] as num?)?.toInt() ?? 53318,
+      port: (j['port'] as num?)?.toInt() ?? BrandConfig.defaultWebSharePort,
       url: (j['url'] as String?) ?? '',
       pin: (j['pin'] as String?) ?? '0000',
       requirePin: (j['require_pin'] as bool?) ?? true,
@@ -437,7 +439,7 @@ class DiagnosticsReportModel {
   factory DiagnosticsReportModel.fromJson(Map<String, dynamic> j) {
     return DiagnosticsReportModel(
       localIp: (j['local_ip'] as String?) ?? '127.0.0.1',
-      appPort: (j['app_port'] as num?)?.toInt() ?? 53317,
+      appPort: (j['app_port'] as num?)?.toInt() ?? BrandConfig.defaultAppPort,
       appServerReachableLocally: (j['app_server_reachable_locally'] as bool?) ?? false,
       adapterCount: (j['adapter_count'] as num?)?.toInt() ?? 0,
       hasNonVirtualLan: (j['has_non_virtual_lan'] as bool?) ?? false,

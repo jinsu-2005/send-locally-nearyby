@@ -7,11 +7,12 @@
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Single-instance guard: focus existing window (even when hidden to tray) instead of colliding ports.
-  HANDLE hMutex = ::CreateMutexW(nullptr, TRUE, L"Local\\LocalShare_SingleInstance_Mutex");
+  // Single-instance guard: focus/unhide existing window (even when hidden to tray) instead of colliding ports.
+  HANDLE hMutex = ::CreateMutexW(nullptr, TRUE, L"Local\\LocalShare_SingleInstance_Mutex_V2");
   if (hMutex != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"LocalShare");
     if (existing != nullptr) {
+      ::ShowWindow(existing, SW_SHOW);
       ::ShowWindow(existing, SW_RESTORE);
       ::SetForegroundWindow(existing);
     }

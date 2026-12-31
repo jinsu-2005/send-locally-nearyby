@@ -48,6 +48,24 @@ void _repairSpaceSplitDependencies(BuildOutputBuilder output) {
   }
 
   output.json['dependencies'] = repaired;
+
+  // Explicitly track all workspace Rust & embedded Web Share source files via typed Uri API
+  // so Flutter hooks_runner ALWAYS rebuilds when any Rust or Web Share file changes.
+  for (final rootPath in const ['../rust/crates', '../web_share']) {
+    final dir = Directory(rootPath);
+    if (!dir.existsSync()) continue;
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      final p = entity.path;
+      if (p.endsWith('.rs') ||
+          p.endsWith('Cargo.toml') ||
+          p.endsWith('.html') ||
+          p.endsWith('.css') ||
+          p.endsWith('.js')) {
+        output.dependencies.add(entity.uri);
+      }
+    }
+  }
 }
 
 void main(List<String> args) async {

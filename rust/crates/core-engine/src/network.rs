@@ -21,15 +21,16 @@ pub fn list_ranked_adapters() -> Vec<NetworkAdapterInfo> {
         };
         let ip = v4.ip;
         let is_loopback = ip.is_loopback();
-        if ip.is_link_local() || ip.is_unspecified() {
+        if ip.is_unspecified() {
             continue;
         }
+        let is_link_local = ip.is_link_local();
 
         let name_lower = iface.name.to_ascii_lowercase();
         let is_virtual = is_virtual_adapter(&name_lower, ip);
 
         let subnet_broadcast = compute_broadcast(ip, v4.netmask).map(|b| b.to_string());
-        let score = score_adapter(&name_lower, ip, is_virtual, is_loopback);
+        let score = score_adapter(&name_lower, ip, is_virtual, is_loopback, is_link_local);
 
         out.push(NetworkAdapterInfo {
             name: iface.name,
@@ -110,13 +111,23 @@ fn is_virtual_adapter(name_lower: &str, ip: Ipv4Addr) -> bool {
     o[0] == 100 && (o[1] & 0b1100_0000) == 64
 }
 
-fn score_adapter(name_lower: &str, ip: Ipv4Addr, is_virtual: bool, is_loopback: bool) -> i32 {
+fn score_adapter(
+    name_lower: &str,
+    ip: Ipv4Addr,
+    is_virtual: bool,
+    is_loopback: bool,
+    is_link_local: bool,
+) -> i32 {
     if is_loopback {
         return -1000;
     }
     let mut score = 0;
     if is_virtual {
         score -= 500;
+    }
+    if is_link_local {
+        // Fallback for direct cable-to-cable Ethernet/USB-C connections with no DHCP router
+        score -= 200;
     }
 
     let o = ip.octets();

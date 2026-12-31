@@ -36,6 +36,7 @@ pub const MDNS_SERVICE_TYPE_LOCAL: &str = {rs_str(cfg["mdnsServiceTypeLocal"])};
 pub const DEFAULT_SAVE_FOLDER_NAME: &str = {rs_str(cfg["defaultSaveFolderName"])};
 pub const DEFAULT_APP_PORT: u16 = {int(cfg["defaultAppPort"])};
 pub const DEFAULT_WEB_SHARE_PORT: u16 = {int(cfg["defaultWebSharePort"])};
+pub const DEFAULT_DISCOVERY_PORT: u16 = {int(cfg.get("defaultDiscoveryPort", 54519))};
 pub const PROTOCOL_VERSION: &str = {rs_str(cfg["protocolVersion"])};
 pub const APP_VERSION: &str = {rs_str(cfg["version"])};
 """
@@ -58,6 +59,7 @@ class BrandConfig {{
   static const String defaultSaveFolderName = {dart_str(cfg["defaultSaveFolderName"])};
   static const int defaultAppPort = {int(cfg["defaultAppPort"])};
   static const int defaultWebSharePort = {int(cfg["defaultWebSharePort"])};
+  static const int defaultDiscoveryPort = {int(cfg.get("defaultDiscoveryPort", 54519))};
   static const String protocolVersion = {dart_str(cfg["protocolVersion"])};
   static const String githubRepo = {dart_str(cfg["githubRepo"])};
   static const String version = {dart_str(cfg["version"])};

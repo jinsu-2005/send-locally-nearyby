@@ -14,50 +14,93 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /**
- * Android 15-safe Foreground Service active ONLY during live transfers, paired sessions,
- * or active Web Share sessions. Holds high-performance WifiLock + MulticastLock so
- * transfers stay at line rate when the screen dims, and cleanly handles Android 15's
- * 6-hour dataSync timeout callback without crashing.
+ * Android 15-17 safe Foreground Service active ONLY during live transfers, paired sessions,
+ * or active Web Share sessions.
+ *
+ * Calls startForeground() immediately in onCreate() AND onStartCommand() so rapid
+ * start/stop transitions can NEVER trigger ForegroundServiceDidNotStartInTimeException.
  */
 class TransferForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "localshare_transfers"
-        private const val NOTIF_ID = 53317
+        private const val NOTIF_ID = 54517
+        const val ACTION_START = "org.localshare.app.action.START_FGS"
+        const val ACTION_STOP = "org.localshare.app.action.STOP_FGS"
         const val EXTRA_TITLE = "title"
         const val EXTRA_SUBTITLE = "subtitle"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
     }
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var foregroundPromoted: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        promoteToForeground("LocalShare", "Transfer service active")
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: ACTION_START
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "LocalShare"
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "Transfer active"
 
-        createNotificationChannel()
-        val notification = buildNotification(title, subtitle)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        // Always guarantee startForeground() was called before potentially stopping.
+        if (!promoteToForeground(title, subtitle)) {
+            isRunning = false
+            releaseLocks()
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
 
+        if (action == ACTION_STOP) {
+            isRunning = false
+            releaseLocks()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        isRunning = true
         acquireLocks()
         return START_NOT_STICKY
     }
 
-    /** Mandatory Android 15 (API 35) dataSync timeout handler to prevent RemoteServiceException. */
+    private fun promoteToForeground(title: String, subtitle: String): Boolean {
+        return try {
+            val notification = buildNotification(title, subtitle)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            foregroundPromoted = true
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Mandatory Android 15+ (API 35+) dataSync timeout handler to prevent RemoteServiceException. */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        isRunning = false
         releaseLocks()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
         stopSelf(startId)
     }
 
     override fun onDestroy() {
+        isRunning = false
+        foregroundPromoted = false
         releaseLocks()
         super.onDestroy()
     }
@@ -65,37 +108,42 @@ class TransferForegroundService : Service() {
     private fun acquireLocks() {
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wm != null) {
-            if (wifiLock == null) {
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            try {
+                if (wifiLock == null) {
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm.createWifiLock(mode, "LocalShare::WifiTransferLock").apply {
+                        setReferenceCounted(false)
+                    }
                 }
-                wifiLock = wm.createWifiLock(mode, "LocalShare::WifiTransferLock").apply {
+                if (wifiLock?.isHeld == false) wifiLock?.acquire()
+            } catch (_: Exception) {}
+
+            try {
+                if (multicastLock == null) {
+                    multicastLock = wm.createMulticastLock("LocalShare::FgsMulticastLock").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (multicastLock?.isHeld == false) multicastLock?.acquire()
+            } catch (_: Exception) {}
+        }
+
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null && wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalShare::TransferWake").apply {
                     setReferenceCounted(false)
                 }
             }
-            if (wifiLock?.isHeld == false) wifiLock?.acquire()
-
-            if (multicastLock == null) {
-                multicastLock = wm.createMulticastLock("LocalShare::MulticastLock").apply {
-                    setReferenceCounted(false)
-                }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(2 * 60 * 60 * 1000L)
             }
-            if (multicastLock?.isHeld == false) multicastLock?.acquire()
-        }
-
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (pm != null && wakeLock == null) {
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocalShare::TransferWake").apply {
-                setReferenceCounted(false)
-            }
-        }
-        if (wakeLock?.isHeld == false) {
-            // Bounded 2-hour max wake window to protect battery on orphaned tasks
-            wakeLock?.acquire(2 * 60 * 60 * 1000L)
-        }
+        } catch (_: Exception) {}
     }
 
     private fun releaseLocks() {

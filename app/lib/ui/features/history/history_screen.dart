@@ -31,26 +31,34 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   }
 
   Future<void> _openFolder(String folderPath) async {
-    if (Platform.isWindows) {
-      await Process.run('explorer', [folderPath]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', [folderPath]);
-    } else if (Platform.isLinux) {
-      await Process.run('xdg-open', [folderPath]);
-    } else {
-      await OpenFilex.open(folderPath);
+    try {
+      if (Platform.isWindows) {
+        await Process.run('explorer', [folderPath]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [folderPath]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [folderPath]);
+      } else {
+        await OpenFilex.open(folderPath);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not open folder');
     }
   }
 
   Future<void> _revealFile(String filePath) async {
-    if (Platform.isWindows) {
-      await Process.run('explorer', ['/select,', filePath]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', ['-R', filePath]);
-    } else if (Platform.isLinux) {
-      await Process.run('xdg-open', [path_lib.dirname(filePath)]);
-    } else {
-      await OpenFilex.open(filePath);
+    try {
+      if (Platform.isWindows) {
+        await Process.run('explorer', ['/select,', filePath]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', ['-R', filePath]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [path_lib.dirname(filePath)]);
+      } else {
+        await OpenFilex.open(filePath);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not reveal file');
     }
   }
 
@@ -59,9 +67,10 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     final p = context.palette;
     final st = ref.watch(engineControllerProvider);
     final activeTransfers = st.activeTransfers.values.toList();
+    final isWide = MediaQuery.of(context).size.width >= 760;
 
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.fromLTRB(18, 10, 18, isWide ? 18 : 0),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 780),
@@ -77,7 +86,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                           .read(engineControllerProvider.notifier)
                           .refreshHistory(query: q),
                       decoration: const InputDecoration(
-                        hintText: 'Search history...',
+                        hintText: 'Search transfers, links, devices...',
                         prefixIcon: Icon(LucideIcons.search, size: 16),
                       ),
                     ),
@@ -86,7 +95,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: () => _openFolder(st.config!.saveDir),
-                      icon: const Icon(LucideIcons.folderOpen, size: 15),
+                      icon: Icon(LucideIcons.folderOpen, size: 15, color: p.amber),
                       label: const Text('Open Folder'),
                     ),
                   ],
@@ -95,29 +104,34 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: 'all', label: Text('All')),
-                      ButtonSegment(value: 'file', label: Text('Files')),
-                      ButtonSegment(value: 'text', label: Text('Text')),
-                    ],
-                    selected: {st.historyFilter},
-                    onSelectionChanged: (sel) => ref
-                        .read(engineControllerProvider.notifier)
-                        .refreshHistory(filter: sel.first),
+                  Expanded(
+                    child: PrismSegmentedPill<String>(
+                      compact: true,
+                      options: const [
+                        (value: 'all', label: 'All', icon: null),
+                        (value: 'file', label: 'Files', icon: LucideIcons.file),
+                        (value: 'text', label: 'Text', icon: LucideIcons.type),
+                      ],
+                      selected: st.historyFilter,
+                      accentColor: p.violet,
+                      onChanged: (f) => ref
+                          .read(engineControllerProvider.notifier)
+                          .refreshHistory(filter: f),
+                    ),
                   ),
-                  const Spacer(),
-                  if (st.history.isNotEmpty)
-                    TextButton(
+                  if (st.history.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    TextButton.icon(
                       onPressed: () =>
                           ref.read(engineControllerProvider.notifier).clearHistory(),
-                      child: Text('Clear', style: TextStyle(color: p.muted)),
+                      icon: Icon(LucideIcons.trash2, size: 14, color: p.muted),
+                      label: Text('Clear', style: TextStyle(color: p.muted)),
                     ),
+                  ],
                 ],
               ),
               if (activeTransfers.isNotEmpty) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 for (final t in activeTransfers) ...[
                   ActiveTransferCard(
                     transfer: t,
@@ -140,12 +154,32 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
               Expanded(
                 child: st.history.isEmpty
                     ? Center(
-                        child: Text(
-                          'No transfers yet',
-                          style: TextStyle(color: p.muted, fontSize: 13.5),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TintedIconBadge(
+                              icon: LucideIcons.clock,
+                              color: p.violet,
+                              size: 54,
+                              iconSize: 24,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'No transfers yet',
+                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Received & sent files, apps, and links will appear here.',
+                              style: TextStyle(color: p.muted, fontSize: 12.5),
+                            ),
+                          ],
                         ),
                       )
                     : ListView.separated(
+                        padding: EdgeInsets.only(
+                          bottom: isWide ? 16 : (st.appSessions.isNotEmpty ? 168 : 108),
+                        ),
                         itemCount: st.history.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (context, i) {
@@ -155,27 +189,20 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                           final isUrl = isText &&
                               (item.textContent?.trim().startsWith('http://') == true ||
                                   item.textContent?.trim().startsWith('https://') == true);
+                          final badgeColor = categoryColor(item.category, item.kind, p);
 
                           return SurfaceCard(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
+                              horizontal: 13,
                               vertical: 11,
                             ),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: p.surfaceAlt,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: p.border),
-                                  ),
-                                  child: Icon(
-                                    categoryIcon(item.category, item.kind),
-                                    size: 17,
-                                    color: isIncoming ? p.emerald : p.primary,
-                                  ),
+                                TintedIconBadge(
+                                  icon: categoryIcon(item.category, item.kind),
+                                  color: badgeColor,
+                                  size: 40,
+                                  iconSize: 18,
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -187,17 +214,31 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
+                                          fontWeight: FontWeight.w700,
                                           fontSize: 13.5,
                                         ),
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${isIncoming ? 'From' : 'To'} ${item.peerAlias}'
-                                        '${!isText ? ' · ${formatBytes(item.sizeBytes)} · ${item.category}' : ''}',
-                                        style: AppTheme.mono(size: 11.5, color: p.muted),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                      const SizedBox(height: 3),
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            isIncoming
+                                                ? LucideIcons.arrowDownLeft
+                                                : LucideIcons.arrowUpRight,
+                                            size: 12,
+                                            color: isIncoming ? p.emerald : p.primary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: Text(
+                                              '${item.peerAlias}'
+                                              '${!isText ? ' · ${formatBytes(item.sizeBytes)} · ${item.category}' : ''}',
+                                              style: AppTheme.mono(size: 11.5, color: p.muted),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
@@ -211,6 +252,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                       Clipboard.setData(
                                         ClipboardData(text: item.textContent!),
                                       );
+                                      HapticFeedback.lightImpact();
                                       ref
                                           .read(engineControllerProvider.notifier)
                                           .notifyToast('Copied');
@@ -222,21 +264,26 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                       visualDensity: VisualDensity.compact,
                                       iconSize: 16,
                                       tooltip: 'Open link',
-                                      onPressed: () => launchUrl(
-                                        Uri.parse(item.textContent!.trim()),
-                                        mode: LaunchMode.externalApplication,
-                                      ),
-                                      icon: Icon(
-                                        LucideIcons.externalLink,
-                                        color: p.primary,
-                                      ),
+                                      onPressed: () async {
+                                        try {
+                                          await launchUrl(
+                                            Uri.parse(item.textContent!.trim()),
+                                            mode: LaunchMode.externalApplication,
+                                          );
+                                        } catch (_) {}
+                                      },
+                                      icon: Icon(LucideIcons.externalLink, color: p.cyan),
                                     ),
                                 ] else if (item.savedPath != null) ...[
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
                                     iconSize: 16,
                                     tooltip: 'Open',
-                                    onPressed: () => OpenFilex.open(item.savedPath!),
+                                    onPressed: () async {
+                                      try {
+                                        await OpenFilex.open(item.savedPath!);
+                                      } catch (_) {}
+                                    },
                                     icon: const Icon(LucideIcons.externalLink),
                                   ),
                                   if (PlatformBridge.isDesktop)

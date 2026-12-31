@@ -3,16 +3,17 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use core_protocol::brand::DEFAULT_DISCOVERY_PORT;
 use core_protocol::types::{DeviceInfo, DeviceOs, DiscoveredPeer};
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::network::{candidate_gateway_ips, list_ranked_adapters};
 use crate::session::EngineEvent;
 
-const UDP_DISCOVERY_PORT: u16 = 53319;
+const UDP_DISCOVERY_PORT: u16 = DEFAULT_DISCOVERY_PORT;
 const PEER_TTL_MS: i64 = 18_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub struct DiscoveryService {
     peers: Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
     events_tx: broadcast::Sender<EngineEvent>,
     cancel: CancellationToken,
+    refresh_notify: Arc<Notify>,
 }
 
 impl DiscoveryService {
@@ -41,7 +43,13 @@ impl DiscoveryService {
             peers: Arc::new(RwLock::new(HashMap::new())),
             events_tx,
             cancel: CancellationToken::new(),
+            refresh_notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// Trigger an immediate active LAN discovery wave (UDP probe + hotspot gateway probe).
+    pub fn trigger_refresh(&self) {
+        self.refresh_notify.notify_waiters();
     }
 
     pub fn list_peers(&self) -> Vec<DiscoveredPeer> {
@@ -140,8 +148,9 @@ impl DiscoveryService {
             let svc = Arc::clone(self);
             let info_fn = Arc::clone(&device_info_fn);
             let token = self.cancel.clone();
+            let refresh = Arc::clone(&self.refresh_notify);
             tokio::spawn(async move {
-                run_udp_broadcast_loop(svc, info_fn, token).await;
+                run_udp_broadcast_loop(svc, info_fn, token, refresh).await;
             });
         }
 
@@ -150,28 +159,29 @@ impl DiscoveryService {
             let svc = Arc::clone(self);
             let info_fn = Arc::clone(&device_info_fn);
             let token = self.cancel.clone();
+            let refresh = Arc::clone(&self.refresh_notify);
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_secs(6));
                 loop {
                     tokio::select! {
                         _ = token.cancelled() => break,
-                        _ = interval.tick() => {
-                            let port = info_fn().app_port;
-                            for gw in candidate_gateway_ips() {
-                                let ip_str = gw.to_string();
-                                if let Some(dev) = probe_fn(ip_str.clone(), port).await {
-                                    svc.upsert_peer(DiscoveredPeer {
-                                        device_id: dev.device_id,
-                                        alias: dev.alias,
-                                        os: dev.os,
-                                        ip: ip_str,
-                                        port: dev.app_port,
-                                        cert_fingerprint_sha256: dev.cert_fingerprint_sha256,
-                                        discovery_source: "gateway_probe".to_string(),
-                                        last_seen_ms: chrono::Utc::now().timestamp_millis(),
-                                    });
-                                }
-                            }
+                        _ = interval.tick() => {}
+                        _ = refresh.notified() => {}
+                    }
+                    let port = info_fn().app_port;
+                    for gw in candidate_gateway_ips() {
+                        let ip_str = gw.to_string();
+                        if let Some(dev) = probe_fn(ip_str.clone(), port).await {
+                            svc.upsert_peer(DiscoveredPeer {
+                                device_id: dev.device_id,
+                                alias: dev.alias,
+                                os: dev.os,
+                                ip: ip_str,
+                                port: dev.app_port,
+                                cert_fingerprint_sha256: dev.cert_fingerprint_sha256,
+                                discovery_source: "gateway_probe".to_string(),
+                                last_seen_ms: chrono::Utc::now().timestamp_millis(),
+                            });
                         }
                     }
                 }
@@ -294,6 +304,7 @@ async fn run_udp_broadcast_loop(
     svc: Arc<DiscoveryService>,
     info_fn: Arc<dyn Fn() -> DeviceInfo + Send + Sync>,
     cancel: CancellationToken,
+    refresh: Arc<Notify>,
 ) {
     use socket2::{Domain, Protocol, Socket, Type};
 
@@ -370,36 +381,36 @@ async fn run_udp_broadcast_loop(
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
-            _ = ticker.tick() => {
-                let me = info_fn();
-                let pkt = UdpBeaconPacket {
-                    magic: "LSH1".to_string(),
-                    device_id: me.device_id,
-                    alias: me.alias,
-                    os: me.os,
-                    app_port: me.app_port,
-                    cert_fingerprint_sha256: me.cert_fingerprint_sha256,
-                    is_probe: true,
-                };
-                let Ok(bytes) = serde_json::to_vec(&pkt) else { continue };
+            _ = ticker.tick() => {}
+            _ = refresh.notified() => {}
+        }
+        let me = info_fn();
+        let pkt = UdpBeaconPacket {
+            magic: "LSH1".to_string(),
+            device_id: me.device_id,
+            alias: me.alias,
+            os: me.os,
+            app_port: me.app_port,
+            cert_fingerprint_sha256: me.cert_fingerprint_sha256,
+            is_probe: true,
+        };
+        let Ok(bytes) = serde_json::to_vec(&pkt) else { continue };
 
-                // Global broadcast
-                let _ = socket
-                    .send_to(&bytes, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, UDP_DISCOVERY_PORT)))
-                    .await;
+        // Global broadcast
+        let _ = socket
+            .send_to(&bytes, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, UDP_DISCOVERY_PORT)))
+            .await;
 
-                // Subnet-directed broadcast for every ranked non-loopback adapter
-                for adapter in list_ranked_adapters() {
-                    if adapter.is_loopback || adapter.is_virtual {
-                        continue;
-                    }
-                    if let Some(bcast) = adapter.subnet_broadcast {
-                        if let Ok(ip) = bcast.parse::<Ipv4Addr>() {
-                            let _ = socket
-                                .send_to(&bytes, SocketAddr::V4(SocketAddrV4::new(ip, UDP_DISCOVERY_PORT)))
-                                .await;
-                        }
-                    }
+        // Subnet-directed broadcast for every ranked non-loopback adapter
+        for adapter in list_ranked_adapters() {
+            if adapter.is_loopback || adapter.is_virtual {
+                continue;
+            }
+            if let Some(bcast) = adapter.subnet_broadcast {
+                if let Ok(ip) = bcast.parse::<Ipv4Addr>() {
+                    let _ = socket
+                        .send_to(&bytes, SocketAddr::V4(SocketAddrV4::new(ip, UDP_DISCOVERY_PORT)))
+                        .await;
                 }
             }
         }

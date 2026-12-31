@@ -11,8 +11,9 @@ import '../../../core/models/engine_models.dart';
 import '../../../core/state/engine_controller.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../shared/common_widgets.dart';
+import '../send/apps_picker_sheet.dart';
 
-/// Compact pinned bar shown whenever one or more bidirectional App <-> App sessions are live.
+/// Glowing floating bar shown whenever one or more bidirectional App <-> App rooms are live.
 class LiveSessionBanner extends ConsumerWidget {
   const LiveSessionBanner({super.key, required this.sessions});
 
@@ -25,11 +26,19 @@ class LiveSessionBanner extends ConsumerWidget {
     final primary = sessions.first;
 
     return SurfaceCard(
-      borderColor: p.emerald.withValues(alpha: 0.45),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      radius: 18,
+      borderColor: p.emerald.withValues(alpha: 0.55),
+      glowColor: p.emerald,
+      tintColor: p.emerald,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       child: Row(
         children: [
-          Icon(osIcon(primary.peerOs), size: 18, color: p.emerald),
+          TintedIconBadge(
+            icon: osIcon(primary.peerOs),
+            color: p.emerald,
+            size: 36,
+            iconSize: 17,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -43,17 +52,17 @@ class LiveSessionBanner extends ConsumerWidget {
                         primary.peerAlias,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     StatusDotPill(label: 'Two-Way', color: p.emerald),
                   ],
                 ),
                 const SizedBox(height: 2),
                 Text(
                   '${primary.peerIp} · Code ${primary.verificationCode}'
-                  '${sessions.length > 1 ? ' · +${sessions.length - 1} more' : ''}',
+                  '${sessions.length > 1 ? ' · +${sessions.length - 1}' : ''}',
                   style: AppTheme.mono(size: 11.5, color: p.muted),
                 ),
               ],
@@ -63,11 +72,12 @@ class LiveSessionBanner extends ConsumerWidget {
           FilledButton(
             onPressed: () => openLiveSessionSheet(context, primary.sessionId),
             style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              backgroundColor: p.emerald,
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
             ),
-            child: const Text('Open'),
+            child: const Text('Room'),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           IconButton(
             visualDensity: VisualDensity.compact,
             tooltip: 'Disconnect',
@@ -85,14 +95,12 @@ class LiveSessionBanner extends ConsumerWidget {
 void openLiveSessionSheet(BuildContext context, String sessionId) {
   showModalBottomSheet<void>(
     context: context,
+    useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: context.palette.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
+    backgroundColor: Colors.transparent,
     builder: (_) => FractionallySizedBox(
-      heightFactor: 0.82,
+      heightFactor: 0.86,
       child: LiveSessionWorkspace(sessionId: sessionId),
     ),
   );
@@ -117,22 +125,39 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
   }
 
   Future<void> _pickFiles() async {
-    final res = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (res == null) return;
-    final paths = res.paths.whereType<String>().toList();
-    if (paths.isNotEmpty) {
-      await ref
-          .read(engineControllerProvider.notifier)
-          .sendItemsInSession(widget.sessionId, paths);
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (res == null) return;
+      final paths = res.paths.whereType<String>().toList();
+      if (paths.isNotEmpty) {
+        await ref
+            .read(engineControllerProvider.notifier)
+            .sendItemsInSession(widget.sessionId, paths);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick files');
     }
   }
 
   Future<void> _pickFolder() async {
-    final dir = await FilePicker.platform.getDirectoryPath();
-    if (dir != null && dir.isNotEmpty) {
+    try {
+      final dir = await FilePicker.platform.getDirectoryPath();
+      if (dir != null && dir.isNotEmpty) {
+        await ref
+            .read(engineControllerProvider.notifier)
+            .sendItemsInSession(widget.sessionId, [dir]);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick folder');
+    }
+  }
+
+  Future<void> _pickApps() async {
+    final paths = await openAndroidAppsPicker(context);
+    if (paths != null && paths.isNotEmpty) {
       await ref
           .read(engineControllerProvider.notifier)
-          .sendItemsInSession(widget.sessionId, [dir]);
+          .sendItemsInSession(widget.sessionId, paths);
     }
   }
 
@@ -153,24 +178,47 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
         .where((s) => s.sessionId == widget.sessionId)
         .firstOrNull;
 
-    if (session == null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(LucideIcons.unplug, size: 28, color: p.muted),
-            const SizedBox(height: 10),
-            Text('Session closed', style: TextStyle(color: p.muted)),
-            const SizedBox(height: 14),
-            OutlinedButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    }
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: p.emerald.withValues(alpha: 0.35)),
+      ),
+      child: session == null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TintedIconBadge(
+                    icon: LucideIcons.unplug,
+                    color: p.muted,
+                    size: 52,
+                    iconSize: 22,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Two-Way Room Closed',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 14),
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            )
+          : _buildBody(context, p, st, session),
+    );
+  }
 
+  Widget _buildBody(
+    BuildContext context,
+    AppPalette p,
+    AppEngineState st,
+    ActiveSessionModel session,
+  ) {
     final transfers = st.activeTransfers.values
         .where((t) => t.sessionId == widget.sessionId)
         .toList();
@@ -179,16 +227,32 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         18,
-        14,
+        10,
         18,
         18 + MediaQuery.of(context).viewInsets.bottom,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: p.border,
+                borderRadius: BorderRadius.circular(99),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
-              Icon(osIcon(session.peerOs), size: 20, color: p.emerald),
+              TintedIconBadge(
+                icon: osIcon(session.peerOs),
+                color: p.emerald,
+                size: 40,
+                iconSize: 20,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -196,7 +260,9 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                   children: [
                     Text(
                       session.peerAlias,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
                     ),
                     Text(
                       '${session.peerIp} · Code ${session.verificationCode}',
@@ -205,8 +271,6 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                   ],
                 ),
               ),
-              StatusDotPill(label: 'Two-Way', color: p.emerald),
-              const SizedBox(width: 8),
               OutlinedButton.icon(
                 onPressed: () async {
                   await ref
@@ -215,7 +279,7 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                   if (context.mounted) Navigator.of(context).pop();
                 },
                 icon: Icon(LucideIcons.unplug, size: 15, color: p.danger),
-                label: Text('Disconnect', style: TextStyle(color: p.danger)),
+                label: Text('Leave', style: TextStyle(color: p.danger)),
               ),
             ],
           ),
@@ -224,16 +288,23 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
             spacing: 8,
             runSpacing: 8,
             children: [
-              FilledButton.icon(
+              PrismGradientButton(
+                label: 'Send Files',
+                icon: LucideIcons.fileUp,
+                colors: [p.primary, p.cyan],
                 onPressed: _pickFiles,
-                icon: const Icon(LucideIcons.fileUp, size: 16),
-                label: const Text('Send Files'),
               ),
               if (!Platform.isIOS)
                 OutlinedButton.icon(
                   onPressed: _pickFolder,
-                  icon: const Icon(LucideIcons.folderUp, size: 16),
-                  label: const Text('Send Folder'),
+                  icon: Icon(LucideIcons.folderUp, size: 16, color: p.amber),
+                  label: const Text('Folder'),
+                ),
+              if (Platform.isAndroid)
+                OutlinedButton.icon(
+                  onPressed: _pickApps,
+                  icon: Icon(LucideIcons.package, size: 16, color: p.emerald),
+                  label: const Text('Apps'),
                 ),
             ],
           ),
@@ -245,7 +316,7 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                   controller: _textCtrl,
                   onSubmitted: (_) => _sendText(),
                   decoration: const InputDecoration(
-                    hintText: 'Send link or text...',
+                    hintText: 'Send link or text directly...',
                   ),
                 ),
               ),
@@ -280,9 +351,27 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
           Expanded(
             child: messages.isEmpty
                 ? Center(
-                    child: Text(
-                      'Both devices can send files, folders, or text here.',
-                      style: TextStyle(color: p.muted, fontSize: 13),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TintedIconBadge(
+                          icon: LucideIcons.arrowLeftRight,
+                          color: p.emerald,
+                          size: 48,
+                          iconSize: 22,
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Connection Stays Open Both Ways',
+                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Both devices can send files, folders, apps, or text anytime.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: p.muted, fontSize: 12.5),
+                        ),
+                      ],
                     ),
                   )
                 : ListView.separated(
@@ -295,13 +384,13 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: outgoing
-                              ? p.primary.withValues(alpha: 0.14)
-                              : p.surfaceAlt,
-                          borderRadius: BorderRadius.circular(12),
+                              ? p.primary.withValues(alpha: p.isDark ? 0.18 : 0.11)
+                              : p.surfaceAlt.withValues(alpha: 0.75),
+                          borderRadius: BorderRadius.circular(14),
                           border: Border.all(
                             color: outgoing
-                                ? p.primary.withValues(alpha: 0.35)
-                                : p.border,
+                                ? p.primary.withValues(alpha: 0.4)
+                                : p.border.withValues(alpha: 0.7),
                           ),
                         ),
                         child: Row(
@@ -315,8 +404,8 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                                     outgoing ? 'You' : m.senderAlias,
                                     style: TextStyle(
                                       fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: p.muted,
+                                      fontWeight: FontWeight.w700,
+                                      color: outgoing ? p.cyan : p.emerald,
                                     ),
                                   ),
                                   const SizedBox(height: 4),
@@ -333,6 +422,7 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                               tooltip: 'Copy',
                               onPressed: () {
                                 Clipboard.setData(ClipboardData(text: m.content));
+                                HapticFeedback.lightImpact();
                                 ref
                                     .read(engineControllerProvider.notifier)
                                     .notifyToast('Copied');
@@ -344,11 +434,15 @@ class _LiveSessionWorkspaceState extends ConsumerState<LiveSessionWorkspace> {
                                 visualDensity: VisualDensity.compact,
                                 iconSize: 16,
                                 tooltip: 'Open link',
-                                onPressed: () => launchUrl(
-                                  Uri.parse(m.content.trim()),
-                                  mode: LaunchMode.externalApplication,
-                                ),
-                                icon: Icon(LucideIcons.externalLink, color: p.primary),
+                                onPressed: () async {
+                                  try {
+                                    await launchUrl(
+                                      Uri.parse(m.content.trim()),
+                                      mode: LaunchMode.externalApplication,
+                                    );
+                                  } catch (_) {}
+                                },
+                                icon: Icon(LucideIcons.externalLink, color: p.cyan),
                               ),
                           ],
                         ),

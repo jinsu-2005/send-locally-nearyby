@@ -12,6 +12,7 @@ import '../../../core/state/engine_controller.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
+import '../send/apps_picker_sheet.dart';
 
 class WebShareScreen extends ConsumerStatefulWidget {
   const WebShareScreen({super.key});
@@ -23,6 +24,7 @@ class WebShareScreen extends ConsumerStatefulWidget {
 class _WebShareScreenState extends ConsumerState<WebShareScreen> {
   final _textCtrl = TextEditingController();
   String? _selectedAdapterIp;
+  bool _toggling = false;
 
   @override
   void dispose() {
@@ -30,19 +32,47 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
     super.dispose();
   }
 
+  Future<void> _toggleServer(bool enable, {String? bindIp}) async {
+    if (_toggling) return;
+    setState(() => _toggling = true);
+    HapticFeedback.lightImpact();
+    try {
+      await ref
+          .read(engineControllerProvider.notifier)
+          .toggleWebShare(enable, bindIp: bindIp ?? _selectedAdapterIp);
+    } finally {
+      if (mounted) setState(() => _toggling = false);
+    }
+  }
+
   Future<void> _addFiles() async {
-    final res = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (res == null) return;
-    final paths = res.paths.whereType<String>().toList();
-    if (paths.isNotEmpty) {
-      await ref.read(engineControllerProvider.notifier).sharePathsOnWeb(paths);
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (res == null) return;
+      final paths = res.paths.whereType<String>().toList();
+      if (paths.isNotEmpty) {
+        await ref.read(engineControllerProvider.notifier).sharePathsOnWeb(paths);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick files');
     }
   }
 
   Future<void> _addFolder() async {
-    final dir = await FilePicker.platform.getDirectoryPath();
-    if (dir != null && dir.isNotEmpty) {
-      await ref.read(engineControllerProvider.notifier).sharePathsOnWeb([dir]);
+    try {
+      final dir = await FilePicker.platform.getDirectoryPath();
+      if (dir != null && dir.isNotEmpty) {
+        await ref.read(engineControllerProvider.notifier).sharePathsOnWeb([dir]);
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick folder');
+    }
+  }
+
+  Future<void> _addApps() async {
+    final paths = await openAndroidAppsPicker(context);
+    if (paths != null && paths.isNotEmpty) {
+      await ref.read(engineControllerProvider.notifier).sharePathsOnWeb(paths);
     }
   }
 
@@ -61,52 +91,80 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
     final adapters = st.adapters.where((a) => !a.isLoopback).toList();
     final effectiveBindIp = _selectedAdapterIp ?? ws.bindIp;
     final qrUrl = ws.requirePin ? '${ws.url}?pin=${ws.pin}' : ws.url;
+    final isWide = MediaQuery.of(context).size.width >= 760;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.fromLTRB(
+        18,
+        10,
+        18,
+        isWide ? 24 : (st.appSessions.isNotEmpty ? 168 : 108),
+      ),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Hero Web Share Power Card
               SurfaceCard(
+                radius: 22,
+                borderColor: ws.running ? p.emerald.withValues(alpha: 0.45) : null,
+                glowColor: ws.running ? p.emerald : null,
+                tintColor: ws.running ? p.emerald : p.cyan,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       children: [
-                        Icon(
-                          LucideIcons.globe,
-                          size: 20,
-                          color: ws.running ? p.emerald : p.muted,
+                        TintedIconBadge(
+                          icon: LucideIcons.globe,
+                          color: ws.running ? p.emerald : p.cyan,
+                          size: 42,
+                          iconSize: 20,
                         ),
-                        const SizedBox(width: 10),
-                        const Text(
-                          'Web Share',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text(
+                                    'Browser Bridge',
+                                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  StatusDotPill(
+                                    label: ws.running ? 'Live' : 'Off',
+                                    color: ws.running ? p.emerald : p.muted,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                ws.running
+                                    ? 'Any phone or laptop browser on this Wi-Fi can connect'
+                                    : 'Share with guests with zero app install & zero internet',
+                                style: TextStyle(fontSize: 12, color: p.muted),
+                              ),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 10),
-                        StatusDotPill(
-                          label: ws.running ? 'Running' : 'Stopped',
-                          color: ws.running ? p.emerald : p.muted,
-                        ),
-                        const Spacer(),
                         Switch(
                           value: ws.running,
-                          onChanged: (v) => ref
-                              .read(engineControllerProvider.notifier)
-                              .toggleWebShare(v, bindIp: _selectedAdapterIp),
+                          onChanged: _toggling ? null : (v) => _toggleServer(v),
                         ),
                       ],
                     ),
+
                     if (PlatformBridge.isDesktop && adapters.isNotEmpty) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Row(
                         children: [
                           Text(
                             'Adapter',
-                            style: TextStyle(fontSize: 13, color: p.muted),
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.muted),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -130,9 +188,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                               onChanged: (ip) {
                                 setState(() => _selectedAdapterIp = ip);
                                 if (ws.running && ip != null) {
-                                  ref
-                                      .read(engineControllerProvider.notifier)
-                                      .toggleWebShare(true, bindIp: ip);
+                                  _toggleServer(true, bindIp: ip);
                                 }
                               },
                             ),
@@ -140,54 +196,89 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                         ],
                       ),
                     ],
+
                     const SizedBox(height: 14),
-                    SegmentedButton<String>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 'two_way', label: Text('Two-Way')),
-                        ButtonSegment(value: 'download_only', label: Text('Download Only')),
-                        ButtonSegment(value: 'upload_only', label: Text('Upload Only')),
+
+                    PrismSegmentedPill<String>(
+                      options: const [
+                        (value: 'two_way', label: 'Two-Way', icon: LucideIcons.arrowLeftRight),
+                        (value: 'download_only', label: 'Download', icon: LucideIcons.download),
+                        (value: 'upload_only', label: 'Upload', icon: LucideIcons.upload),
                       ],
-                      selected: {ws.mode},
-                      onSelectionChanged: (sel) => ref
+                      selected: ws.mode,
+                      accentColor: ws.running ? p.emerald : p.cyan,
+                      onChanged: (m) => ref
                           .read(engineControllerProvider.notifier)
-                          .setWebShareMode(sel.first),
+                          .setWebShareMode(m),
                     ),
-                    if (ws.running) ...[
+
+                    if (!ws.running) ...[
+                      const SizedBox(height: 14),
+                      PrismGradientButton(
+                        label: _toggling ? 'Starting...' : 'Start Web Share',
+                        icon: LucideIcons.power,
+                        colors: [p.cyan, p.primary],
+                        onPressed: _toggling ? null : () => _toggleServer(true),
+                      ),
+                    ] else ...[
                       const SizedBox(height: 18),
                       LayoutBuilder(
                         builder: (context, constraints) {
-                          final wide = constraints.maxWidth > 520;
+                          final wide = constraints.maxWidth > 500;
                           final qrBox = Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
                               color: Colors.white,
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(18),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: p.emerald.withValues(alpha: 0.22),
+                                  blurRadius: 22,
+                                ),
+                              ],
                             ),
-                            child: QrImageView(
-                              data: qrUrl,
-                              size: 156,
-                              backgroundColor: Colors.white,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                QrImageView(
+                                  data: qrUrl,
+                                  size: 162,
+                                  backgroundColor: Colors.white,
+                                  errorCorrectionLevel: QrErrorCorrectLevel.H,
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: const BrandLogoMark(size: 28),
+                                ),
+                              ],
                             ),
                           );
                           final details = Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Local URL', style: TextStyle(fontSize: 12, color: p.muted)),
-                              const SizedBox(height: 4),
+                              Text(
+                                'Open in Browser',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.muted),
+                              ),
+                              const SizedBox(height: 5),
                               InkWell(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(12),
                                 onTap: () {
                                   Clipboard.setData(ClipboardData(text: ws.url));
+                                  HapticFeedback.lightImpact();
                                   ref
                                       .read(engineControllerProvider.notifier)
                                       .notifyToast('Copied ${ws.url}');
                                 },
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
                                   decoration: BoxDecoration(
-                                    color: p.surfaceAlt,
-                                    borderRadius: BorderRadius.circular(10),
+                                    color: p.surfaceAlt.withValues(alpha: 0.8),
+                                    borderRadius: BorderRadius.circular(12),
                                     border: Border.all(color: p.border),
                                   ),
                                   child: Row(
@@ -195,47 +286,60 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                                       Expanded(
                                         child: Text(
                                           ws.url,
-                                          style: AppTheme.mono(size: 13.5, color: p.text),
+                                          style: AppTheme.mono(size: 13.5, weight: FontWeight.w600, color: p.text),
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                       const SizedBox(width: 8),
-                                      Icon(LucideIcons.copy, size: 15, color: p.muted),
+                                      Icon(LucideIcons.copy, size: 15, color: p.cyan),
                                     ],
                                   ),
                                 ),
                               ),
                               if (ws.requirePin) ...[
                                 const SizedBox(height: 14),
-                                Text('PIN', style: TextStyle(fontSize: 12, color: p.muted)),
-                                const SizedBox(height: 4),
+                                Text(
+                                  '4-Digit PIN',
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: p.muted),
+                                ),
+                                const SizedBox(height: 5),
                                 Row(
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 8,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: p.surfaceAlt,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(color: p.border),
-                                      ),
-                                      child: Text(
-                                        ws.pin,
-                                        style: AppTheme.mono(
-                                          size: 22,
-                                          weight: FontWeight.w700,
-                                          letterSpacing: 6,
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: () {
+                                        Clipboard.setData(ClipboardData(text: ws.pin));
+                                        ref
+                                            .read(engineControllerProvider.notifier)
+                                            .notifyToast('Copied PIN ${ws.pin}');
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                                        decoration: BoxDecoration(
+                                          color: p.surfaceAlt.withValues(alpha: 0.8),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: p.cyan.withValues(alpha: 0.35)),
+                                        ),
+                                        child: Text(
+                                          ws.pin,
+                                          style: AppTheme.mono(
+                                            size: 24,
+                                            weight: FontWeight.w800,
+                                            letterSpacing: 7,
+                                            color: p.cyan,
+                                          ),
                                         ),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
                                     IconButton.outlined(
                                       tooltip: 'New PIN',
-                                      onPressed: () => ref
-                                          .read(engineControllerProvider.notifier)
-                                          .regenerateWebPin(),
+                                      onPressed: () {
+                                        HapticFeedback.lightImpact();
+                                        ref
+                                            .read(engineControllerProvider.notifier)
+                                            .regenerateWebPin();
+                                      },
                                       icon: const Icon(LucideIcons.refreshCw, size: 16),
                                     ),
                                   ],
@@ -272,34 +376,53 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                   ],
                 ),
               ),
+
               const SizedBox(height: 14),
+
+              // Shared Items & Broadcast Text Card
               SurfaceCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       children: [
-                        const Text(
-                          'Shared with Browsers',
-                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
-                        ),
-                        const Spacer(),
-                        OutlinedButton.icon(
-                          onPressed: _addFiles,
-                          icon: const Icon(LucideIcons.plus, size: 15),
-                          label: const Text('Files'),
-                        ),
-                        if (!Platform.isIOS) ...[
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: _addFolder,
-                            icon: const Icon(LucideIcons.folderPlus, size: 15),
-                            label: const Text('Folder'),
+                        const Expanded(
+                          child: Text(
+                            'Shared with Browsers',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                           ),
-                        ],
+                        ),
+                        Text(
+                          '${ws.sharedFiles.length} item${ws.sharedFiles.length == 1 ? '' : 's'}',
+                          style: AppTheme.mono(size: 12, color: p.muted),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _addFiles,
+                          icon: Icon(LucideIcons.filePlus, size: 15, color: p.primary),
+                          label: const Text('Files'),
+                        ),
+                        if (!Platform.isIOS)
+                          OutlinedButton.icon(
+                            onPressed: _addFolder,
+                            icon: Icon(LucideIcons.folderPlus, size: 15, color: p.amber),
+                            label: const Text('Folder'),
+                          ),
+                        if (Platform.isAndroid)
+                          OutlinedButton.icon(
+                            onPressed: _addApps,
+                            icon: Icon(LucideIcons.package, size: 15, color: p.emerald),
+                            label: const Text('Apps'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
@@ -307,7 +430,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                             controller: _textCtrl,
                             onSubmitted: (_) => _sendText(),
                             decoration: const InputDecoration(
-                              hintText: 'Share link or text with browsers...',
+                              hintText: 'Share a link or text with browsers...',
                             ),
                           ),
                         ),
@@ -322,60 +445,113 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                       const SizedBox(height: 12),
                       for (final f in ws.sharedFiles)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Row(
-                            children: [
-                              Icon(LucideIcons.file, size: 16, color: p.primary),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  f.relativePath ?? f.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                          padding: const EdgeInsets.only(bottom: 7),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: p.surfaceAlt.withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: p.border.withValues(alpha: 0.6)),
+                            ),
+                            child: Row(
+                              children: [
+                                TintedIconBadge(
+                                  icon: f.name.toLowerCase().endsWith('.apk')
+                                      ? LucideIcons.package
+                                      : LucideIcons.file,
+                                  color: f.name.toLowerCase().endsWith('.apk')
+                                      ? p.emerald
+                                      : p.primary,
+                                  size: 32,
+                                  iconSize: 15,
                                 ),
-                              ),
-                              Text(
-                                formatBytes(f.sizeBytes),
-                                style: AppTheme.mono(size: 12, color: p.muted),
-                              ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 16,
-                                tooltip: 'Remove',
-                                onPressed: () => ref
-                                    .read(engineControllerProvider.notifier)
-                                    .removeWebSharedFile(f.fileId),
-                                icon: Icon(LucideIcons.x, color: p.muted),
-                              ),
-                            ],
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        f.relativePath ?? f.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                      ),
+                                      Text(
+                                        formatBytes(f.sizeBytes),
+                                        style: AppTheme.mono(size: 11.5, color: p.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 16,
+                                  tooltip: 'Remove',
+                                  onPressed: () => ref
+                                      .read(engineControllerProvider.notifier)
+                                      .removeWebSharedFile(f.fileId),
+                                  icon: Icon(LucideIcons.x, color: p.muted),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                     ],
                   ],
                 ),
               ),
+
               const SizedBox(height: 14),
+
+              // Connected Browsers Card
               SurfaceCard(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      'Connected Browsers (${ws.connectedClients.length})',
-                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                    Row(
+                      children: [
+                        const Text(
+                          'Connected Browsers',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: ws.connectedClients.isNotEmpty
+                                ? p.emerald.withValues(alpha: 0.16)
+                                : p.surfaceAlt,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text(
+                            '${ws.connectedClients.length}',
+                            style: AppTheme.mono(
+                              size: 11.5,
+                              weight: FontWeight.w700,
+                              color: ws.connectedClients.isNotEmpty ? p.emerald : p.muted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     if (ws.connectedClients.isEmpty)
                       Text(
-                        'None connected',
+                        'No browsers connected yet',
                         style: TextStyle(fontSize: 13, color: p.muted),
                       )
                     else
                       for (final c in ws.connectedClients)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.only(bottom: 8),
                           child: Row(
                             children: [
-                              Icon(LucideIcons.globe, size: 16, color: p.emerald),
+                              TintedIconBadge(
+                                icon: LucideIcons.globe,
+                                color: p.emerald,
+                                size: 36,
+                                iconSize: 17,
+                              ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
@@ -383,7 +559,7 @@ class _WebShareScreenState extends ConsumerState<WebShareScreen> {
                                   children: [
                                     Text(
                                       c.peerAlias,
-                                      style: const TextStyle(fontWeight: FontWeight.w500),
+                                      style: const TextStyle(fontWeight: FontWeight.w600),
                                     ),
                                     Text(
                                       c.peerIp,
