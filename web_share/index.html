@@ -9,17 +9,20 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <defs>
-          <linearGradient id="prismGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#8b5cf6" />
-            <stop offset="52%" stop-color="#3b82f6" />
-            <stop offset="100%" stop-color="#06b6d4" />
+          <linearGradient id="orbitGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0ea5e9" />
+            <stop offset="100%" stop-color="#14b8a6" />
           </linearGradient>
         </defs>
-        <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#prismGrad)" />
-        <path d="M16 7.5 23.5 16 16 24.5 8.5 16 16 7.5Z" stroke="#fff" stroke-width="2" stroke-linejoin="round" />
-        <path d="M12.5 15.5h7M17 13l2.5 2.5L17 18" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="12" cy="12" r="2.6" fill="url(#orbitGrad)" />
+        <path d="M12,2.2 C14.0,3.6 15.1,5.7 15.0,8.1 C13.2,7.1 11.1,7.3 9.7,8.7 C9.3,6.1 10.1,3.7 12,2.2 Z" fill="url(#orbitGrad)" />
+        <path d="M20.5,7.1 C20.3,9.5 19.0,11.6 16.9,12.7 C16.9,10.6 15.7,8.9 13.7,8.4 C15.8,6.7 18.2,6.2 20.5,7.1 Z" fill="url(#orbitGrad)" />
+        <path d="M20.5,16.9 C18.3,17.9 15.9,17.8 13.9,16.5 C15.7,15.5 16.6,13.6 16.1,11.6 C18.6,12.6 20.2,14.5 20.5,16.9 Z" fill="url(#orbitGrad)" />
+        <path d="M12,21.8 C10.0,20.4 8.9,18.3 9.0,15.9 C10.8,16.9 12.9,16.7 14.3,15.3 C14.7,17.9 13.9,20.3 12,21.8 Z" fill="url(#orbitGrad)" />
+        <path d="M3.5,16.9 C3.7,14.5 5.0,12.4 7.1,11.3 C7.1,13.4 8.3,15.1 10.3,15.6 C8.2,17.3 5.8,17.8 3.5,16.9 Z" fill="url(#orbitGrad)" />
+        <path d="M3.5,7.1 C5.7,6.1 8.1,6.2 10.1,7.5 C8.3,8.5 7.4,10.4 7.9,12.4 C5.4,11.4 3.8,9.5 3.5,7.1 Z" fill="url(#orbitGrad)" />
       </svg>
       <div class="brand-text">
         <span id="app-title" class="brand-name">LocalShare</span>
@@ -33,6 +36,7 @@
         <span id="conn-text">Connected</span>
       </span>
       <button id="leave-btn" class="btn danger sm hidden" type="button" title="Disconnect">Leave</button>
+      <button id="help-btn" class="icon-btn" type="button" aria-label="How Web Share works" title="How Web Share works">?</button>
       <button id="theme-btn" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">
         <svg id="icon-sun" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
@@ -61,13 +65,28 @@
       <form id="pin-form" autocomplete="off">
         <input id="pin-input" class="pin-input mono" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="0000" required autofocus />
         <input id="guest-name-input" class="text-input" type="text" maxlength="40" placeholder="Your device name (optional)" />
-        <button id="pin-submit" class="btn primary full" type="submit">Connect Two-Way</button>
+        <button id="pin-submit" class="btn primary full" type="submit">Connect</button>
         <p id="pin-error" class="error-text hidden"></p>
       </form>
     </section>
   </main>
 
-  <!-- Unified Live Two-Way Share Room -->
+  <!-- Helpful plain-English ? Popover -->
+  <div id="help-modal" class="help-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+    <div class="card help-card">
+      <div class="help-head">
+        <h3 id="help-title">How Browser Sharing Works</h3>
+        <button id="help-close" class="icon-btn sm-icon" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="help-body">
+        <p><strong>Saving received files:</strong> For security, web browsers don't auto-save incoming files silently. Click <strong>Download</strong> (or <strong>Download All</strong>) to save straight into your <strong>Downloads</strong> folder.</p>
+        <p><strong>Sending files:</strong> Use <strong>Files</strong>, <strong>Folder</strong>, or drag &amp; drop above to send directly to the host device.</p>
+        <p><strong>Local &amp; private:</strong> Everything stays 100% offline on your Wi-Fi or hotspot. If your browser mentions HTTP, tap <em>Continue to site</em>.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Live Share Room -->
   <main id="workspace-view" class="workspace hidden">
     <!-- Instant Pop-In Banner whenever host sends a new file or link -->
     <div id="incoming-alert" class="incoming-alert hidden" role="status" aria-live="assertive">
@@ -79,18 +98,17 @@
         </div>
       </div>
       <div class="incoming-alert-actions">
-        <a id="incoming-alert-dl" class="btn emerald sm hidden" href="#">Download</a>
-        <button id="incoming-alert-copy" class="btn emerald sm hidden" type="button">Copy</button>
+        <a id="incoming-alert-dl" class="btn primary sm hidden" href="#">Download</a>
+        <button id="incoming-alert-copy" class="btn primary sm hidden" type="button">Copy</button>
         <button id="incoming-alert-close" class="icon-btn sm-icon" type="button" aria-label="Dismiss">✕</button>
       </div>
     </div>
 
-    <!-- Top Compact Two-Way Composer -->
+    <!-- Top Compact Composer -->
     <section id="composer-card" class="card composer-card">
       <div class="composer-top">
         <div class="composer-title-wrap">
           <h2>Send to <span id="target-host-name">Host</span></h2>
-          <span id="room-mode-pill" class="mode-pill">Two-Way Live</span>
         </div>
         <div class="composer-btns">
           <button id="pick-files-btn" class="btn primary" type="button">
@@ -124,10 +142,10 @@
     <section class="card feed-card">
       <div class="feed-head">
         <div class="feed-head-left">
-          <h2>Shared Stream</h2>
+          <h2>Received &amp; Sent</h2>
           <span id="feed-count" class="count-badge">0</span>
         </div>
-        <a id="download-all-btn" class="btn emerald sm hidden" href="#">
+        <a id="download-all-btn" class="btn primary sm hidden" href="#">
           <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" />
           </svg>
@@ -136,9 +154,8 @@
       </div>
 
       <div id="feed-empty" class="empty-box">
-        <div class="empty-icon">⇄</div>
-        <div class="empty-title">Connected Both Ways</div>
-        <p class="muted sm">Send files or links above, or wait — anything shared by <span id="empty-host-name">the host</span> pops up here instantly.</p>
+        <div class="empty-title">Ready to Share</div>
+        <p class="muted sm">Send files or links above, or click <strong>Download</strong> on anything shared by <span id="empty-host-name">the host</span>.</p>
       </div>
 
       <div id="feed-list" class="feed-list"></div>

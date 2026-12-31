@@ -171,6 +171,16 @@
       $("incoming-alert").classList.add("hidden");
     });
 
+    $("help-btn").addEventListener("click", () => {
+      $("help-modal").classList.remove("hidden");
+    });
+    $("help-close").addEventListener("click", () => {
+      $("help-modal").classList.add("hidden");
+    });
+    $("help-modal").addEventListener("click", (e) => {
+      if (e.target === $("help-modal")) $("help-modal").classList.add("hidden");
+    });
+
     $("leave-btn").addEventListener("click", disconnectAndReset);
     window.addEventListener("pagehide", notifyLeaveBeacon);
     window.addEventListener("beforeunload", notifyLeaveBeacon);
@@ -350,8 +360,6 @@
     state.mode = mode || "two_way";
     const canSend = state.mode !== "download_only";
     $("composer-card").classList.toggle("hidden", !canSend);
-    $("room-mode-pill").textContent =
-      state.mode === "upload_only" ? "Upload Only" : "Two-Way Live";
   }
 
   // --- SSE Live Updates ---
@@ -767,7 +775,7 @@
         main.appendChild(meta);
 
         const dl = document.createElement("a");
-        dl.className = "btn emerald sm";
+        dl.className = "btn primary sm";
         dl.href = item.downloadUrl;
         dl.setAttribute("download", item.rawName || item.name);
         dl.textContent = "Download";

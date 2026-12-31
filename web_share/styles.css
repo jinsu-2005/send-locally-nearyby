@@ -213,7 +213,8 @@ body {
 }
 .btn.emerald {
   background: var(--emerald);
-  color: #fff;
+  color: #042318;
+  font-weight: 700;
 }
 .btn.primary:hover, .btn.emerald:hover { filter: brightness(1.08); }
 .btn.secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
@@ -412,7 +413,7 @@ body {
   font-size: 10px;
   font-weight: 800;
   background: var(--emerald);
-  color: #fff;
+  color: #042318;
 }
 .item-name {
   font-weight: 600;
@@ -442,6 +443,33 @@ body {
 }
 .progress-fill.done { background: var(--emerald); }
 .progress-fill.err { background: var(--danger); }
+
+.help-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 10, 20, 0.62);
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  z-index: 80;
+}
+.help-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.help-head h3 { font-size: 16px; font-weight: 700; }
+.help-body { display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--muted); }
+.help-body strong { color: var(--text); }
 
 .toast {
   position: fixed;
