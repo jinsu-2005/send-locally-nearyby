@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -91,6 +93,85 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   bool _sidebarExpanded = true;
+  OverlayEntry? _incomingOverlayEntry;
+  String? _renderedIncomingSessionId;
+  OverlayEntry? _toastOverlayEntry;
+  Timer? _toastTimer;
+
+  @override
+  void dispose() {
+    _toastTimer?.cancel();
+    _removeToastOverlay();
+    _removeIncomingOverlay();
+    super.dispose();
+  }
+
+  void _removeIncomingOverlay() {
+    _incomingOverlayEntry?.remove();
+    _incomingOverlayEntry = null;
+    _renderedIncomingSessionId = null;
+  }
+
+  void _syncIncomingOverlay(IncomingSessionRequestModel? request) {
+    if (!mounted) return;
+    if (request == null) {
+      _removeIncomingOverlay();
+      return;
+    }
+    if (_renderedIncomingSessionId == request.sessionId &&
+        _incomingOverlayEntry != null) {
+      return;
+    }
+    _removeIncomingOverlay();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    _renderedIncomingSessionId = request.sessionId;
+    _incomingOverlayEntry = OverlayEntry(
+      builder: (overlayCtx) => _GlobalIncomingRequestOverlay(
+        request: request,
+        onAccept: () {
+          _removeIncomingOverlay();
+          ref
+              .read(engineControllerProvider.notifier)
+              .respondToIncoming(request.sessionId, true);
+        },
+        onDecline: () {
+          _removeIncomingOverlay();
+          ref
+              .read(engineControllerProvider.notifier)
+              .respondToIncoming(request.sessionId, false);
+        },
+      ),
+    );
+    overlay.insert(_incomingOverlayEntry!);
+  }
+
+  void _removeToastOverlay() {
+    _toastOverlayEntry?.remove();
+    _toastOverlayEntry = null;
+  }
+
+  void _showTopToast(String message, String kind) {
+    if (!mounted) return;
+    _toastTimer?.cancel();
+    _removeToastOverlay();
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    _toastOverlayEntry = OverlayEntry(
+      builder: (_) => _TopNotificationPill(
+        message: message,
+        kind: kind,
+        onDismiss: () {
+          _toastTimer?.cancel();
+          _removeToastOverlay();
+        },
+      ),
+    );
+    overlay.insert(_toastOverlayEntry!);
+    _toastTimer = Timer(const Duration(milliseconds: 2800), () {
+      _removeToastOverlay();
+    });
+  }
 
   Color _navAccent(int i, AppPalette p) {
     switch (_navItems[i].accentKind) {
@@ -146,7 +227,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       }
     });
 
-    // Automatically open Full-Screen Two-Way Share Room on BOTH devices upon connection!
+    // Automatically open Full-Screen Share Room on BOTH devices upon connection!
     ref.listen<String?>(
       engineControllerProvider.select((s) => s.autoOpenSessionId),
       (prev, next) {
@@ -161,22 +242,33 @@ class _AppShellState extends ConsumerState<AppShell> {
       },
     );
 
-    // Show concise floating toast notifications emitted by Rust/controller
+    // Mount Incoming Connection Popup in Flutter's ROOT Overlay so it is ALWAYS above QR modals & rooms!
+    ref.listen<IncomingSessionRequestModel?>(
+      engineControllerProvider.select((s) => s.pendingRequest),
+      (prev, next) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncIncomingOverlay(next);
+        });
+      },
+    );
+
+    // Keep root overlay synced if request was already pending on rebuild/theme change
+    if (st.pendingRequest?.sessionId != _renderedIncomingSessionId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncIncomingOverlay(ref.read(engineControllerProvider).pendingRequest);
+      });
+    }
+
+    // Show sleek Top Floating Pill notifications (never collides with bottom mobile dock!)
     ref.listen<String?>(
       engineControllerProvider.select((s) => s.toastMessage),
       (prev, next) {
         if (next != null && next.isNotEmpty) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text(next),
-                behavior: SnackBarBehavior.floating,
-                margin: const EdgeInsets.fromLTRB(16, 0, 16, 94),
-                duration: const Duration(seconds: 2),
-              ),
-            );
+          final kind = ref.read(engineControllerProvider).toastKind;
           ref.read(engineControllerProvider.notifier).clearToast();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _showTopToast(next, kind);
+          });
         }
       },
     );
@@ -530,18 +622,6 @@ class _AppShellState extends ConsumerState<AppShell> {
                   Expanded(child: bodyContent),
                 ],
               ),
-
-              // Global Incoming Connection Overlay (Visible over ANY desktop tab!)
-              if (st.pendingRequest != null)
-                _GlobalIncomingRequestOverlay(
-                  request: st.pendingRequest!,
-                  onAccept: () => ref
-                      .read(engineControllerProvider.notifier)
-                      .respondToIncoming(st.pendingRequest!.sessionId, true),
-                  onDecline: () => ref
-                      .read(engineControllerProvider.notifier)
-                      .respondToIncoming(st.pendingRequest!.sessionId, false),
-                ),
             ],
           ),
         ),
@@ -624,7 +704,7 @@ class _AppShellState extends ConsumerState<AppShell> {
               ),
             ),
 
-            // Floating Two-Way Connected Room pill (visible above dock across any tab!)
+            // Floating Connected Room pill (visible above dock across any tab!)
             if (st.appSessions.isNotEmpty)
               Positioned(
                 left: 14,
@@ -647,18 +727,6 @@ class _AppShellState extends ConsumerState<AppShell> {
                 hasActiveTransfer: st.activeTransfers.isNotEmpty,
               ),
             ),
-
-            // Global Incoming Connection Overlay (Visible over ANY mobile tab!)
-            if (st.pendingRequest != null)
-              _GlobalIncomingRequestOverlay(
-                request: st.pendingRequest!,
-                onAccept: () => ref
-                    .read(engineControllerProvider.notifier)
-                    .respondToIncoming(st.pendingRequest!.sessionId, true),
-                onDecline: () => ref
-                    .read(engineControllerProvider.notifier)
-                    .respondToIncoming(st.pendingRequest!.sessionId, false),
-              ),
           ],
         ),
       ),
@@ -841,7 +909,106 @@ class _ConnectFirstFloatingDock extends StatelessWidget {
   }
 }
 
-/// Unmistakable Global Incoming Connection Request Overlay shown over ANY active screen!
+/// Sleek Top Floating Pill Notification mounted in the root Overlay (zero collision with bottom dock).
+class _TopNotificationPill extends StatelessWidget {
+  const _TopNotificationPill({
+    required this.message,
+    required this.kind,
+    required this.onDismiss,
+  });
+
+  final String message;
+  final String kind;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final (Color accent, IconData icon) = switch (kind) {
+      'success' => (p.emerald, LucideIcons.circleCheck),
+      'error' => (p.danger, LucideIcons.circleAlert),
+      _ => (p.cyan, LucideIcons.info),
+    };
+
+    return Positioned(
+      top: 0,
+      left: 16,
+      right: 16,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              builder: (context, t, child) => Opacity(
+                opacity: t,
+                child: Transform.translate(
+                  offset: Offset(0, -14 * (1 - t)),
+                  child: child,
+                ),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: onDismiss,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: p.isDark
+                            ? const Color(0xF2121A2E)
+                            : const Color(0xFAFFFFFF),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: accent.withValues(alpha: p.isDark ? 0.55 : 0.45),
+                          width: 1.1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: p.isDark ? 0.45 : 0.14),
+                            blurRadius: 20,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(icon, size: 17, color: accent),
+                          const SizedBox(width: 9),
+                          Flexible(
+                            child: Text(
+                              message,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: p.text,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unmistakable Global Incoming Connection Request Overlay mounted in the ROOT Overlay
+/// so it ALWAYS appears above QR modals, bottom sheets, and share rooms!
 class _GlobalIncomingRequestOverlay extends StatelessWidget {
   const _GlobalIncomingRequestOverlay({
     required this.request,
@@ -864,146 +1031,155 @@ class _GlobalIncomingRequestOverlay extends StatelessWidget {
           child: Center(
             child: Padding(
               padding: const EdgeInsets.all(20),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420),
-                child: SurfaceCard(
-                  radius: 24,
-                  padding: const EdgeInsets.all(20),
-                  borderColor: p.emerald.withValues(alpha: 0.55),
-                  glowColor: p.emerald,
-                  tintColor: p.emerald,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          TintedIconBadge(
-                            icon: osIcon(request.peerOs),
-                            color: p.emerald,
-                            size: 46,
-                            iconSize: 22,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                StatusDotPill(
-                                  label: 'Incoming Connection',
-                                  color: p.emerald,
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  request.peerAlias,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: p.surfaceAlt.withValues(alpha: 0.8),
-                          borderRadius: BorderRadius.circular(13),
-                          border: Border.all(color: p.border),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.94, end: 1.0),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                builder: (context, scale, child) => Transform.scale(
+                  scale: scale,
+                  child: child,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: SurfaceCard(
+                    radius: 24,
+                    padding: const EdgeInsets.all(20),
+                    borderColor: p.emerald.withValues(alpha: 0.55),
+                    glowColor: p.emerald,
+                    tintColor: p.emerald,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  '${osLabel(request.peerOs)} · ${request.peerIp}',
-                                  style: AppTheme.mono(size: 12, color: p.muted),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
+                            TintedIconBadge(
+                              icon: osIcon(request.peerOs),
+                              color: p.emerald,
+                              size: 46,
+                              iconSize: 22,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  StatusDotPill(
+                                    label: 'Incoming Connection',
+                                    color: p.emerald,
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: p.cyan.withValues(alpha: 0.16),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    'Code ${request.verificationCode}',
-                                    style: AppTheme.mono(
-                                      size: 12,
-                                      weight: FontWeight.w800,
-                                      color: p.cyan,
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    request.peerAlias,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                            if (request.itemCount > 0) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                '${request.itemCount} item${request.itemCount == 1 ? '' : 's'} · ${formatBytes(request.totalBytes)}',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              if (request.previewNames.isNotEmpty)
-                                Text(
-                                  request.previewNames.join(', '),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 12, color: p.muted),
-                                ),
-                            ] else ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                'Wants to open a two-way sharing room with this device.',
-                                style: TextStyle(fontSize: 12.5, color: p.muted),
-                              ),
-                            ],
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(vertical: 13),
-                                side: BorderSide(color: p.danger.withValues(alpha: 0.5)),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: p.surfaceAlt.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    '${osLabel(request.peerOs)} · ${request.peerIp}',
+                                    style: AppTheme.mono(size: 12, color: p.muted),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: p.cyan.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Code ${request.verificationCode}',
+                                      style: AppTheme.mono(
+                                        size: 12,
+                                        weight: FontWeight.w800,
+                                        color: p.cyan,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              onPressed: onDecline,
-                              icon: Icon(LucideIcons.x, size: 17, color: p.danger),
-                              label: Text(
-                                'Decline',
-                                style: TextStyle(
-                                  color: p.danger,
-                                  fontWeight: FontWeight.w700,
+                              if (request.itemCount > 0) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  '${request.itemCount} item${request.itemCount == 1 ? '' : 's'} · ${formatBytes(request.totalBytes)}',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (request.previewNames.isNotEmpty)
+                                  Text(
+                                    request.previewNames.join(', '),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 12, color: p.muted),
+                                  ),
+                              ] else ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Wants to connect and share files with this device.',
+                                  style: TextStyle(fontSize: 12.5, color: p.muted),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(vertical: 13),
+                                  side: BorderSide(color: p.danger.withValues(alpha: 0.5)),
+                                ),
+                                onPressed: onDecline,
+                                icon: Icon(LucideIcons.x, size: 17, color: p.danger),
+                                label: Text(
+                                  'Decline',
+                                  style: TextStyle(
+                                    color: p.danger,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: PrismGradientButton(
-                              label: 'Accept',
-                              icon: LucideIcons.check,
-                              colors: [p.emerald, p.cyan],
-                              onPressed: onAccept,
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: PrismGradientButton(
+                                label: 'Accept',
+                                icon: LucideIcons.check,
+                                colors: [p.emerald, p.cyan],
+                                onPressed: onAccept,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1054,7 +1230,7 @@ class _OfflineHotspotBanner extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'No Wi-Fi detected — start an offline Direct Hotspot?',
+                'No Wi-Fi detected — start an Offline Hotspot?',
                 style: TextStyle(fontSize: 12.5, color: p.text, fontWeight: FontWeight.w500),
               ),
             ),
