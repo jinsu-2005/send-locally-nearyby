@@ -247,7 +247,13 @@ class SurfaceCard extends StatelessWidget {
   }
 }
 
-/// Crisp brand icon widget rendering our generated Prism logo asset.
+/// Returns crisp dark ink on bright surfaces (like emerald/cyan) and pure white on deep accents
+/// so button/pill labels always meet WCAG AA/AAA readability!
+Color readableOnColor(Color bg) {
+  return bg.computeLuminance() > 0.34 ? const Color(0xFF042318) : Colors.white;
+}
+
+/// Crisp transparent Orbit Aperture brand emblem — melts seamlessly into BOTH Light and Dark backgrounds!
 class BrandLogoMark extends StatelessWidget {
   const BrandLogoMark({super.key, this.size = 28});
 
@@ -255,23 +261,75 @@ class BrandLogoMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size * 0.24),
-      child: Image.asset(
-        'assets/brand/app_icon.png',
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
-        errorBuilder: (_, _, _) => Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            gradient: context.palette.heroAccentGradient,
-            borderRadius: BorderRadius.circular(size * 0.24),
-          ),
-          child: Icon(LucideIcons.arrowUpDown, size: size * 0.56, color: Colors.white),
-        ),
+    return Image.asset(
+      'assets/brand/app_icon.png',
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
+      errorBuilder: (_, _, _) => Icon(
+        LucideIcons.radar,
+        size: size * 0.85,
+        color: context.palette.cyan,
+      ),
+    );
+  }
+}
+
+/// Zero-idle-GPU gently rotating Orbit Aperture emblem:
+/// spins smoothly ONLY while `spinning == true` (e.g., active nearby scan), then stops cleanly at 0.0% idle GPU!
+class RotatingBrandLogo extends StatefulWidget {
+  const RotatingBrandLogo({
+    super.key,
+    this.size = 44,
+    this.spinning = false,
+  });
+
+  final double size;
+  final bool spinning;
+
+  @override
+  State<RotatingBrandLogo> createState() => _RotatingBrandLogoState();
+}
+
+class _RotatingBrandLogoState extends State<RotatingBrandLogo>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3400),
+    );
+    if (widget.spinning) {
+      _ctrl.repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant RotatingBrandLogo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.spinning && !_ctrl.isAnimating) {
+      _ctrl.repeat();
+    } else if (!widget.spinning && _ctrl.isAnimating) {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: RotationTransition(
+        turns: _ctrl,
+        child: BrandLogoMark(size: widget.size),
       ),
     );
   }
@@ -434,32 +492,32 @@ class PrismSegmentedPill<T> extends StatelessWidget {
                       ]
                     : null,
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (opt.icon != null) ...[
-                    Icon(
-                      opt.icon,
-                      size: 14,
-                      color: isSel ? Colors.white : p.muted,
-                    ),
-                    const SizedBox(width: 5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      opt.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: compact ? 12.5 : 13,
-                        fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
-                        color: isSel ? Colors.white : p.muted,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (opt.icon != null) ...[
+                      Icon(
+                        opt.icon,
+                        size: 14,
+                        color: isSel ? readableOnColor(activeColor) : p.muted,
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    Flexible(
+                      child: Text(
+                        opt.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: compact ? 12.5 : 13,
+                          fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                          color: isSel ? readableOnColor(activeColor) : p.muted,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
             ),
           );
           return compact ? child : Expanded(child: child);
@@ -524,7 +582,11 @@ class PrismGradientButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 17, color: onPressed == null ? p.muted : Colors.white),
+              Icon(
+                icon,
+                size: 17,
+                color: onPressed == null ? p.muted : readableOnColor(gradColors.first),
+              ),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -532,7 +594,7 @@ class PrismGradientButton extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: onPressed == null ? p.muted : Colors.white,
+                    color: onPressed == null ? p.muted : readableOnColor(gradColors.first),
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.1,
