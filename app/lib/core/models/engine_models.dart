@@ -229,6 +229,7 @@ class WebShareStateModel {
     required this.mode,
     required this.connectedClients,
     required this.sharedFiles,
+    this.messages = const [],
   });
 
   final bool running;
@@ -241,6 +242,7 @@ class WebShareStateModel {
   final String mode; // 'two_way' | 'download_only' | 'upload_only'
   final List<ActiveSessionModel> connectedClients;
   final List<SharedFileItemModel> sharedFiles;
+  final List<TextMessageModel> messages;
 
   static const empty = WebShareStateModel(
     running: false,
@@ -253,6 +255,7 @@ class WebShareStateModel {
     mode: 'two_way',
     connectedClients: [],
     sharedFiles: [],
+    messages: [],
   );
 
   factory WebShareStateModel.fromJson(Map<String, dynamic> j) {
@@ -271,8 +274,42 @@ class WebShareStateModel {
       sharedFiles: (j['shared_files'] as List<dynamic>? ?? const [])
           .map((e) => SharedFileItemModel.fromJson(e as Map<String, dynamic>))
           .toList(),
+      messages: (j['messages'] as List<dynamic>? ?? const [])
+          .map((e) => TextMessageModel.fromJson(e as Map<String, dynamic>))
+          .toList(),
     );
   }
+}
+
+/// Unified chronological entry inside a Two-Way Share Room (either a file transfer or a text/link).
+class RoomFeedItem {
+  const RoomFeedItem({
+    required this.id,
+    required this.sessionId,
+    required this.isText,
+    required this.direction,
+    required this.senderAlias,
+    required this.title,
+    required this.createdAtMs,
+    this.textContent,
+    this.isUrl = false,
+    this.sizeBytes = 0,
+    this.category = 'other',
+    this.savedPath,
+  });
+
+  final String id;
+  final String sessionId;
+  final bool isText;
+  final String direction; // 'incoming' | 'outgoing'
+  final String senderAlias;
+  final String title;
+  final int createdAtMs;
+  final String? textContent;
+  final bool isUrl;
+  final int sizeBytes;
+  final String category;
+  final String? savedPath;
 }
 
 class TransferProgressModel {

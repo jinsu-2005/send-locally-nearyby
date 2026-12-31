@@ -27,6 +27,8 @@ class AppEngineState {
     this.webShare = WebShareStateModel.empty,
     this.activeTransfers = const {},
     this.sessionMessages = const {},
+    this.sessionFeed = const {},
+    this.autoOpenSessionId,
     this.history = const [],
     this.historyFilter = 'all',
     this.historyQuery = '',
@@ -52,6 +54,8 @@ class AppEngineState {
   final WebShareStateModel webShare;
   final Map<String, TransferProgressModel> activeTransfers;
   final Map<String, List<TextMessageModel>> sessionMessages;
+  final Map<String, List<RoomFeedItem>> sessionFeed;
+  final String? autoOpenSessionId;
   final List<HistoryItemModel> history;
   final String historyFilter; // 'all' | 'file' | 'text'
   final String historyQuery;
@@ -90,6 +94,9 @@ class AppEngineState {
     WebShareStateModel? webShare,
     Map<String, TransferProgressModel>? activeTransfers,
     Map<String, List<TextMessageModel>>? sessionMessages,
+    Map<String, List<RoomFeedItem>>? sessionFeed,
+    String? autoOpenSessionId,
+    bool clearAutoOpenSession = false,
     List<HistoryItemModel>? history,
     String? historyFilter,
     String? historyQuery,
@@ -117,6 +124,10 @@ class AppEngineState {
       webShare: webShare ?? this.webShare,
       activeTransfers: activeTransfers ?? this.activeTransfers,
       sessionMessages: sessionMessages ?? this.sessionMessages,
+      sessionFeed: sessionFeed ?? this.sessionFeed,
+      autoOpenSessionId: clearAutoOpenSession
+          ? null
+          : (autoOpenSessionId ?? this.autoOpenSessionId),
       history: history ?? this.history,
       historyFilter: historyFilter ?? this.historyFilter,
       historyQuery: historyQuery ?? this.historyQuery,
@@ -203,6 +214,8 @@ class EngineController extends StateNotifier<AppEngineState> {
 
       await refreshHistory();
       state = state.copyWith(initialized: true, initializing: false);
+      // Request Android 13-17 POST_NOTIFICATIONS permission gently so incoming alerts are never missed.
+      unawaited(PlatformBridge.instance.requestNotificationPermission());
     } catch (e) {
       state = state.copyWith(initializing: false, initError: _cleanErr(e));
     }
@@ -252,14 +265,28 @@ class EngineController extends StateNotifier<AppEngineState> {
             state = state.copyWith(peers: peers);
             break;
 
+          case 'network_changed':
+            final nextIp = (map['primary_ip'] as String?) ?? state.primaryIp;
+            final nextAdapters = (map['adapters'] as List<dynamic>? ?? const [])
+                .map((e) => NetworkAdapterModel.fromJson(e as Map<String, dynamic>))
+                .toList();
+            final nextQr = (map['qr_pairing'] as String?) ?? state.qrPairingJson;
+            state = state.copyWith(
+              primaryIp: nextIp,
+              adapters: nextAdapters,
+              qrPairingJson: nextQr,
+            );
+            unawaited(PlatformBridge.instance.refreshNativeBonjour());
+            break;
+
           case 'incoming_session_request':
             final req = IncomingSessionRequestModel.fromJson(map);
             state = state.copyWith(pendingRequest: req);
             PlatformBridge.instance.showNotification(
-              'Incoming from ${req.peerAlias}',
+              '${req.peerAlias} wants to connect',
               req.itemCount > 0
-                  ? '${req.itemCount} item(s) · ${formatBytes(req.totalBytes)}'
-                  : 'Wants to connect (Code ${req.verificationCode})',
+                  ? '${req.itemCount} item(s) · ${formatBytes(req.totalBytes)} · Tap to Accept'
+                  : 'Match code ${req.verificationCode} · Tap to Accept or Decline',
             );
             break;
 
@@ -268,6 +295,8 @@ class EngineController extends StateNotifier<AppEngineState> {
                 ActiveSessionModel.fromJson(map['session'] as Map<String, dynamic>);
             final next = [...state.activeSessions];
             final idx = next.indexWhere((s) => s.sessionId == sess.sessionId);
+            final isBrandNewAppSession =
+                idx < 0 && !sess.isWebClient && sess.approvalState == 'accepted';
             if (idx >= 0) {
               next[idx] = sess;
             } else {
@@ -277,6 +306,7 @@ class EngineController extends StateNotifier<AppEngineState> {
               activeSessions: next,
               clearPendingRequest:
                   state.pendingRequest?.sessionId == sess.sessionId,
+              autoOpenSessionId: isBrandNewAppSession ? sess.sessionId : null,
             );
             _syncForegroundService();
             break;
@@ -297,11 +327,36 @@ class EngineController extends StateNotifier<AppEngineState> {
               map['progress'] as Map<String, dynamic>,
             );
             final nextMap = Map<String, TransferProgressModel>.from(state.activeTransfers);
+            var nextFeed = state.sessionFeed;
             final wasEmpty = nextMap.isEmpty;
             if (prog.status == 'completed' ||
                 prog.status == 'cancelled' ||
                 prog.status == 'failed') {
               nextMap.remove(prog.transferId);
+              if (prog.status == 'completed') {
+                final feedCopy = Map<String, List<RoomFeedItem>>.from(state.sessionFeed);
+                final feedKey = _resolveFeedKey(prog.sessionId);
+                final items = List<RoomFeedItem>.from(feedCopy[feedKey] ?? const []);
+                if (!items.any((x) => x.id == prog.transferId)) {
+                  items.insert(
+                    0,
+                    RoomFeedItem(
+                      id: prog.transferId,
+                      sessionId: prog.sessionId,
+                      isText: false,
+                      direction: prog.direction,
+                      senderAlias: prog.direction == 'outgoing' ? 'You' : prog.peerAlias,
+                      title: prog.fileName,
+                      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+                      sizeBytes: prog.totalBytes,
+                      category: prog.category,
+                      savedPath: prog.savedPath,
+                    ),
+                  );
+                  feedCopy[feedKey] = items;
+                  nextFeed = feedCopy;
+                }
+              }
               if (prog.status == 'completed' && prog.direction == 'incoming') {
                 if (Platform.isAndroid && prog.savedPath != null && prog.savedPath!.isNotEmpty) {
                   unawaited(
@@ -319,7 +374,7 @@ class EngineController extends StateNotifier<AppEngineState> {
             } else {
               nextMap[prog.transferId] = prog;
             }
-            state = state.copyWith(activeTransfers: nextMap);
+            state = state.copyWith(activeTransfers: nextMap, sessionFeed: nextFeed);
             // Only sync FGS on active-set empty<->non-empty transitions (never spam every progress tick!)
             if (wasEmpty != nextMap.isEmpty) {
               _syncForegroundService();
@@ -334,8 +389,31 @@ class EngineController extends StateNotifier<AppEngineState> {
             final list = List<TextMessageModel>.from(nextMsgs[msg.sessionId] ?? const []);
             list.insert(0, msg);
             nextMsgs[msg.sessionId] = list;
+
+            final feedCopy = Map<String, List<RoomFeedItem>>.from(state.sessionFeed);
+            final feedKey = _resolveFeedKey(msg.sessionId);
+            final feedItems = List<RoomFeedItem>.from(feedCopy[feedKey] ?? const []);
+            if (!feedItems.any((x) => x.id == msg.messageId)) {
+              feedItems.insert(
+                0,
+                RoomFeedItem(
+                  id: msg.messageId,
+                  sessionId: msg.sessionId,
+                  isText: true,
+                  direction: msg.direction,
+                  senderAlias: msg.senderAlias,
+                  title: msg.content,
+                  textContent: msg.content,
+                  isUrl: msg.isUrl,
+                  createdAtMs: msg.createdAtMs,
+                ),
+              );
+              feedCopy[feedKey] = feedItems;
+            }
+
             state = state.copyWith(
               sessionMessages: nextMsgs,
+              sessionFeed: feedCopy,
               toastMessage: 'Message from ${msg.senderAlias}',
             );
             PlatformBridge.instance.showNotification(
@@ -501,10 +579,26 @@ class EngineController extends StateNotifier<AppEngineState> {
     }
   }
 
+  String _resolveFeedKey(String sessionId) {
+    if (sessionId.startsWith('web_') || sessionId == 'web_broadcast') {
+      return 'web_room';
+    }
+    return sessionId;
+  }
+
+  void consumeAutoOpenSession() {
+    if (state.autoOpenSessionId != null) {
+      state = state.copyWith(clearAutoOpenSession: true);
+    }
+  }
+
   Future<void> respondToIncoming(String sessionId, bool accept) async {
     try {
       await rust.respondToIncomingSession(sessionId: sessionId, accept: accept);
-      state = state.copyWith(clearPendingRequest: true);
+      state = state.copyWith(
+        clearPendingRequest: true,
+        autoOpenSessionId: accept ? sessionId : null,
+      );
     } catch (e) {
       notifyToast(_cleanErr(e));
     }
@@ -553,7 +647,25 @@ class EngineController extends StateNotifier<AppEngineState> {
       final list = List<TextMessageModel>.from(next[sessionId] ?? const []);
       list.insert(0, msg);
       next[sessionId] = list;
-      state = state.copyWith(sessionMessages: next);
+
+      final feedCopy = Map<String, List<RoomFeedItem>>.from(state.sessionFeed);
+      final feedItems = List<RoomFeedItem>.from(feedCopy[sessionId] ?? const []);
+      feedItems.insert(
+        0,
+        RoomFeedItem(
+          id: msg.messageId,
+          sessionId: sessionId,
+          isText: true,
+          direction: 'outgoing',
+          senderAlias: 'You',
+          title: msg.content,
+          textContent: msg.content,
+          isUrl: msg.isUrl,
+          createdAtMs: msg.createdAtMs,
+        ),
+      );
+      feedCopy[sessionId] = feedItems;
+      state = state.copyWith(sessionMessages: next, sessionFeed: feedCopy);
     } catch (e) {
       notifyToast('Failed to send text: ${_cleanErr(e)}');
     }
@@ -620,7 +732,11 @@ class EngineController extends StateNotifier<AppEngineState> {
       final ws = WebShareStateModel.fromJson(
         jsonDecode(jsonStr) as Map<String, dynamic>,
       );
-      state = state.copyWith(webShare: ws);
+      var nextFeed = state.sessionFeed;
+      if (!enable && nextFeed.containsKey('web_room')) {
+        nextFeed = Map<String, List<RoomFeedItem>>.from(nextFeed)..remove('web_room');
+      }
+      state = state.copyWith(webShare: ws, sessionFeed: nextFeed);
       _syncForegroundService();
     } catch (e) {
       notifyToast('Web Share error: ${_cleanErr(e)}');
@@ -684,9 +800,29 @@ class EngineController extends StateNotifier<AppEngineState> {
   }
 
   Future<void> sendTextOnWeb(String content) async {
-    if (content.trim().isEmpty) return;
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) return;
     try {
-      await rust.sendTextOnWeb(content: content.trim());
+      final jsonStr = await rust.sendTextOnWeb(content: trimmed);
+      final msg = TextMessageModel.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+      final feedCopy = Map<String, List<RoomFeedItem>>.from(state.sessionFeed);
+      final items = List<RoomFeedItem>.from(feedCopy['web_room'] ?? const []);
+      items.insert(
+        0,
+        RoomFeedItem(
+          id: msg.messageId,
+          sessionId: 'web_broadcast',
+          isText: true,
+          direction: 'outgoing',
+          senderAlias: 'You',
+          title: msg.content,
+          textContent: msg.content,
+          isUrl: msg.isUrl,
+          createdAtMs: msg.createdAtMs,
+        ),
+      );
+      feedCopy['web_room'] = items;
+      state = state.copyWith(sessionFeed: feedCopy);
       notifyToast('Sent to connected browsers');
     } catch (e) {
       notifyToast(_cleanErr(e));
