@@ -851,28 +851,60 @@ impl LocalShareEngine {
 
 fn build_offered_files_from_paths(paths: &[PathBuf]) -> Result<Vec<OfferedLocalFile>> {
     let mut out = Vec::new();
-    for path in paths {
-        let meta = std::fs::metadata(path)?;
+    for raw_path in paths {
+        let (actual_path, custom_name) = if let Some(s) = raw_path.to_str() {
+            if let Some((p, display)) = s.split_once('\t') {
+                let trimmed = display.trim();
+                let name_opt = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                (PathBuf::from(p), name_opt)
+            } else {
+                (raw_path.clone(), None)
+            }
+        } else {
+            (raw_path.clone(), None)
+        };
+
+        let meta = std::fs::metadata(&actual_path)?;
         if meta.is_dir() {
-            for (file_path, rel, size) in collect_folder_files(path)? {
-                out.push(make_offered_file(&file_path, Some(rel), size));
+            for (file_path, rel, size) in collect_folder_files(&actual_path)? {
+                out.push(make_offered_file(&file_path, Some(rel), size, None));
             }
         } else if meta.is_file() {
-            out.push(make_offered_file(path, None, meta.len()));
+            out.push(make_offered_file(
+                &actual_path,
+                None,
+                meta.len(),
+                custom_name,
+            ));
         }
     }
     Ok(out)
 }
 
-fn make_offered_file(path: &Path, relative_path: Option<String>, size_bytes: u64) -> OfferedLocalFile {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file")
-        .to_string();
-    let mime = mime_guess::from_path(path)
-        .first_or_octet_stream()
-        .to_string();
+fn make_offered_file(
+    path: &Path,
+    relative_path: Option<String>,
+    size_bytes: u64,
+    display_name: Option<String>,
+) -> OfferedLocalFile {
+    let mime = match display_name.as_deref() {
+        Some(dn) if !dn.is_empty() => mime_guess::from_path(dn),
+        _ => mime_guess::from_path(path),
+    }
+    .first_or_octet_stream()
+    .to_string();
+    let name = display_name
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string()
+        });
     OfferedLocalFile {
         meta: FileOfferItem {
             file_id: format!("f_{}", uuid::Uuid::new_v4().simple()),
