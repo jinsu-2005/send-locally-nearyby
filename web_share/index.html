@@ -9,110 +9,140 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <svg class="icon brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3v12" /><path d="m7 8 5-5 5 5" /><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+      <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="prismGrad" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#8b5cf6" />
+            <stop offset="52%" stop-color="#3b82f6" />
+            <stop offset="100%" stop-color="#06b6d4" />
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#prismGrad)" />
+        <path d="M16 7.5 23.5 16 16 24.5 8.5 16 16 7.5Z" stroke="#fff" stroke-width="2" stroke-linejoin="round" />
+        <path d="M12.5 15.5h7M17 13l2.5 2.5L17 18" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-      <span id="app-title" class="brand-name">LocalShare</span>
-      <span id="host-badge" class="pill hidden"></span>
+      <div class="brand-text">
+        <span id="app-title" class="brand-name">LocalShare</span>
+        <span id="host-sub" class="brand-sub hidden"></span>
+      </div>
     </div>
+
     <div class="topbar-actions">
       <span id="conn-pill" class="status-pill hidden">
         <span class="dot"></span>
         <span id="conn-text">Connected</span>
       </span>
+      <button id="leave-btn" class="btn danger sm hidden" type="button" title="Disconnect">Leave</button>
       <button id="theme-btn" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle theme">
-        <svg id="icon-sun" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <svg id="icon-sun" class="icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
         </svg>
-        <svg id="icon-moon" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <svg id="icon-moon" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
         </svg>
       </button>
     </div>
   </header>
 
+  <!-- PIN / Connect Gate -->
   <main id="pin-view" class="pin-wrap">
     <section class="card pin-card">
       <div class="pin-head">
         <div class="avatar-ring">
-          <svg class="icon lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <rect width="18" height="11" x="3" y="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          <svg class="icon lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+            <path d="m9 12 2 2 4-4" />
           </svg>
         </div>
-        <h1 id="pin-host-name">Enter PIN</h1>
-        <p id="pin-sub" class="muted mono"></p>
+        <h1 id="pin-host-name">Connect to Device</h1>
+        <p id="pin-sub" class="muted mono sm"></p>
+        <span class="trust-badge">Private Local Wi-Fi · Direct Transfer</span>
       </div>
       <form id="pin-form" autocomplete="off">
         <input id="pin-input" class="pin-input mono" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="0000" required autofocus />
         <input id="guest-name-input" class="text-input" type="text" maxlength="40" placeholder="Your device name (optional)" />
-        <button id="pin-submit" class="btn primary full" type="submit">Connect</button>
+        <button id="pin-submit" class="btn primary full" type="submit">Connect Two-Way</button>
         <p id="pin-error" class="error-text hidden"></p>
       </form>
     </section>
   </main>
 
+  <!-- Unified Live Two-Way Share Room -->
   <main id="workspace-view" class="workspace hidden">
-    <nav class="mobile-tabs" aria-label="Workspace mode">
-      <button id="tab-send" class="tab-btn active" type="button">Send</button>
-      <button id="tab-receive" class="tab-btn" type="button">
-        Receive <span id="receive-count" class="badge hidden">0</span>
-      </button>
-    </nav>
-
-    <div class="columns">
-      <!-- SEND PANEL (Guest -> Host) -->
-      <section id="panel-send" class="card panel">
-        <div class="panel-head">
-          <h2>Send</h2>
-          <span id="send-mode-note" class="muted sm"></span>
+    <!-- Instant Pop-In Banner whenever host sends a new file or link -->
+    <div id="incoming-alert" class="incoming-alert hidden" role="status" aria-live="assertive">
+      <div class="incoming-alert-left">
+        <span class="pulse-dot"></span>
+        <div class="incoming-alert-text">
+          <div id="incoming-alert-title" class="incoming-alert-title">New item received</div>
+          <div id="incoming-alert-sub" class="incoming-alert-sub muted sm"></div>
         </div>
+      </div>
+      <div class="incoming-alert-actions">
+        <a id="incoming-alert-dl" class="btn emerald sm hidden" href="#">Download</a>
+        <button id="incoming-alert-copy" class="btn emerald sm hidden" type="button">Copy</button>
+        <button id="incoming-alert-close" class="icon-btn sm-icon" type="button" aria-label="Dismiss">✕</button>
+      </div>
+    </div>
 
-        <div id="send-disabled-box" class="empty-box hidden">
-          <p class="muted">Download Only mode</p>
+    <!-- Top Compact Two-Way Composer -->
+    <section id="composer-card" class="card composer-card">
+      <div class="composer-top">
+        <div class="composer-title-wrap">
+          <h2>Send to <span id="target-host-name">Host</span></h2>
+          <span id="room-mode-pill" class="mode-pill">Two-Way Live</span>
         </div>
-
-        <div id="send-controls">
-          <div id="dropzone" class="dropzone" tabindex="0">
-            <svg class="icon lg accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <div class="composer-btns">
+          <button id="pick-files-btn" class="btn primary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" />
             </svg>
-            <span class="drop-title">Drop files or folders</span>
-            <div class="action-row">
-              <button id="pick-files-btn" class="btn primary" type="button">Files</button>
-              <button id="pick-folder-btn" class="btn secondary" type="button">Folder</button>
-            </div>
-            <input id="file-input" type="file" multiple hidden />
-            <input id="folder-input" type="file" webkitdirectory multiple hidden />
-          </div>
-
-          <form id="text-form" class="text-row">
-            <input id="text-input" class="text-input" type="text" placeholder="Paste link or text..." />
-            <button class="btn secondary" type="submit">Send</button>
-          </form>
-
-          <div id="upload-list" class="item-list"></div>
+            Files
+          </button>
+          <button id="pick-folder-btn" class="btn secondary" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+            </svg>
+            Folder
+          </button>
+          <input id="file-input" type="file" multiple hidden />
+          <input id="folder-input" type="file" webkitdirectory multiple hidden />
         </div>
-      </section>
+      </div>
 
-      <!-- RECEIVE PANEL (Host -> Guest) -->
-      <section id="panel-receive" class="card panel">
-        <div class="panel-head">
-          <h2>Receive</h2>
-          <a id="download-all-btn" class="btn secondary sm hidden" href="#">Download All (.zip)</a>
-        </div>
+      <div id="dropzone" class="dropzone" tabindex="0">
+        <span class="drop-hint">Drag & drop files or folders anywhere here</span>
+      </div>
 
-        <div id="receive-disabled-box" class="empty-box hidden">
-          <p class="muted">Upload Only mode</p>
-        </div>
+      <form id="text-form" class="text-row">
+        <input id="text-input" class="text-input" type="text" placeholder="Type or paste a link or message..." />
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+    </section>
 
-        <div id="receive-controls">
-          <div id="receive-empty" class="empty-box">
-            <p class="muted">Waiting for items from host</p>
-          </div>
-          <div id="receive-list" class="item-list"></div>
+    <!-- Unified Chronological Two-Way Activity Stream -->
+    <section class="card feed-card">
+      <div class="feed-head">
+        <div class="feed-head-left">
+          <h2>Shared Stream</h2>
+          <span id="feed-count" class="count-badge">0</span>
         </div>
-      </section>
-    </div>
+        <a id="download-all-btn" class="btn emerald sm hidden" href="#">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" />
+          </svg>
+          Download All (.zip)
+        </a>
+      </div>
+
+      <div id="feed-empty" class="empty-box">
+        <div class="empty-icon">⇄</div>
+        <div class="empty-title">Connected Both Ways</div>
+        <p class="muted sm">Send files or links above, or wait — anything shared by <span id="empty-host-name">the host</span> pops up here instantly.</p>
+      </div>
+
+      <div id="feed-list" class="feed-list"></div>
+    </section>
   </main>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
