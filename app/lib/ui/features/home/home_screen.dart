@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,12 +14,13 @@ import '../../../core/theme/app_theme.dart';
 import '../../../platform/platform_bridge.dart';
 import '../../shared/common_widgets.dart';
 import '../../shared/connect_hub_sheet.dart';
+import '../send/apps_picker_sheet.dart';
 import '../session/live_session_sheet.dart';
 
-/// Unified Connect-First Home Screen:
-/// - Compact "Your Device" card (Name, Online status, live IP, Incoming mode)
-/// - Live "Nearby Devices" list right below (tap any peer -> Two-Way Share Room)
-/// - ZERO idle GPU animations (0% idle GPU on Windows, razor-fast on Android)
+/// Clean, everyday-friendly Home Screen:
+/// - Compact Device Card with transparent Orbit Aperture emblem (gently rotates ONLY during active scan -> 0.0% idle GPU!)
+/// - Clear `Send` & `Receive` quick actions so first-time users instantly know what to tap
+/// - Live `Nearby Devices` list directly underneath
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
@@ -28,17 +31,182 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   String? _connectingPeerId;
   bool _dragging = false;
+  bool _scanPulseActive = false;
+  Timer? _scanPulseTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Brief welcoming 2.8s scan spin on launch, then stops completely for 0.0% idle GPU!
+    _triggerScanPulse();
+  }
+
+  @override
+  void dispose() {
+    _scanPulseTimer?.cancel();
+    super.dispose();
+  }
+
+  void _triggerScanPulse() {
+    _scanPulseTimer?.cancel();
+    if (mounted) setState(() => _scanPulseActive = true);
+    _scanPulseTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (mounted) setState(() => _scanPulseActive = false);
+    });
+  }
 
   Future<void> _renameDevice(String currentAlias) async {
     final next = await showPrismTextInputSheet(
       context,
       title: 'Device Name',
-      subtitle: 'Visible to nearby devices on your Wi-Fi or hotspot',
       initialValue: currentAlias,
       hintText: 'Enter device name',
     );
     if (next != null && next.isNotEmpty) {
       await ref.read(engineControllerProvider.notifier).updateSettings(alias: next);
+    }
+  }
+
+  Future<void> _openQuickSendPicker() async {
+    final st = ref.read(engineControllerProvider);
+    // If already connected to a peer, jump straight into the live Share Room!
+    if (st.appSessions.isNotEmpty) {
+      openLiveSessionRoom(context, st.appSessions.first.sessionId);
+      return;
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      useRootNavigator: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        final p = sheetCtx.palette;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+          child: Center(
+            heightFactor: 1.0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+                decoration: BoxDecoration(
+                  color: p.surface,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: p.border),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: p.border,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Choose what to send',
+                      style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        _QuickPickChip(
+                          icon: LucideIcons.fileUp,
+                          label: 'Files',
+                          color: p.primary,
+                          onTap: () => Navigator.of(sheetCtx).pop('files'),
+                        ),
+                        _QuickPickChip(
+                          icon: LucideIcons.image,
+                          label: 'Photos & Videos',
+                          color: p.rose,
+                          onTap: () => Navigator.of(sheetCtx).pop('media'),
+                        ),
+                        if (!Platform.isIOS)
+                          _QuickPickChip(
+                            icon: LucideIcons.folderUp,
+                            label: 'Folder',
+                            color: p.amber,
+                            onTap: () => Navigator.of(sheetCtx).pop('folder'),
+                          ),
+                        if (Platform.isAndroid)
+                          _QuickPickChip(
+                            icon: LucideIcons.package,
+                            label: 'Apps',
+                            color: p.emerald,
+                            onTap: () => Navigator.of(sheetCtx).pop('apps'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    if (choice == null || !mounted) return;
+    List<String> picked = const [];
+    try {
+      if (choice == 'files') {
+        final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+        picked = res?.paths.whereType<String>().toList() ?? const [];
+      } else if (choice == 'media') {
+        final res = await FilePicker.platform.pickFiles(
+          type: FileType.media,
+          allowMultiple: true,
+        );
+        picked = res?.paths.whereType<String>().toList() ?? const [];
+      } else if (choice == 'folder') {
+        final dir = await FilePicker.platform.getDirectoryPath();
+        if (dir != null && dir.isNotEmpty) picked = [dir];
+      } else if (choice == 'apps') {
+        picked = await openAndroidAppsPicker(context) ?? const [];
+      }
+    } catch (_) {
+      ref.read(engineControllerProvider.notifier).notifyToast('Could not pick files', kind: 'error');
+      return;
+    }
+
+    if (picked.isEmpty || !mounted) return;
+    ref.read(engineControllerProvider.notifier).stagePaths(picked);
+
+    final latest = ref.read(engineControllerProvider);
+    if (latest.peers.length == 1) {
+      // Only 1 nearby device -> connect and send immediately!
+      final peer = latest.peers.first;
+      await _connectToPeer(
+        peerKey: peer.deviceId,
+        ip: peer.ip,
+        port: peer.port,
+        fingerprint: peer.certFingerprintSha256,
+      );
+    } else if (latest.peers.isEmpty) {
+      // No auto-discovered peer yet -> open Connect Hub right away!
+      openConnectHubSheet(
+        context,
+        initialTab: PlatformBridge.isMobile ? 1 : 0,
+        onConnectPeer: (ip, port, fp) => _connectToPeer(
+          peerKey: '',
+          ip: ip,
+          port: port,
+          fingerprint: fp,
+        ),
+      );
+    } else {
+      ref
+          .read(engineControllerProvider.notifier)
+          .notifyToast('Tap a nearby device to send ${picked.length} item(s)');
     }
   }
 
@@ -74,27 +242,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final sess = await ref.read(engineControllerProvider.notifier).connectToPeer(
             ip: ip,
             port: port,
-            pinnedFingerprint: (fingerprint != null && fingerprint.isNotEmpty) ? fingerprint : null,
+            pinnedFingerprint:
+                (fingerprint != null && fingerprint.isNotEmpty) ? fingerprint : null,
             initialPaths: staged,
           );
       if (sess != null && staged.isNotEmpty) {
         ref.read(engineControllerProvider.notifier).clearStagedPaths();
       }
-      // AppShell listens to autoOpenSessionId and opens LiveSessionRoom automatically;
-      // also fallback here if already consumed.
     } finally {
       if (mounted) setState(() => _connectingPeerId = null);
-    }
-  }
-
-  String _incomingCaption(String mode) {
-    switch (mode) {
-      case 'auto_save':
-        return 'Accepts incoming connections & files automatically';
-      case 'off':
-        return 'Blocks all incoming connection requests';
-      default:
-        return 'Shows an Accept / Decline popup before connecting';
     }
   }
 
@@ -104,15 +260,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final st = ref.watch(engineControllerProvider);
     final cfg = st.config;
     final alias = cfg?.alias ?? 'This Device';
-    final receiveMode = cfg?.receiveMode ?? 'ask';
+    final receiveMode = cfg?.receiveMode ?? 'auto_save';
     final isWide = MediaQuery.of(context).size.width >= 760;
+    final isSpinning = _scanPulseActive || st.refreshingPeers;
 
     Widget body = SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
         18,
         10,
         18,
-        isWide ? 24 : (st.appSessions.isNotEmpty ? 168 : 112),
+        isWide ? 24 : (st.appSessions.isNotEmpty ? 168 : 118),
       ),
       child: Center(
         child: ConstrainedBox(
@@ -120,7 +277,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Staged files banner (from Android Share Sheet or Desktop Drop)
+              // Staged files banner (from Send button, Android Share Sheet, or Desktop Drop)
               if (st.stagedPaths.isNotEmpty) ...[
                 SurfaceCard(
                   padding: const EdgeInsets.all(13),
@@ -144,7 +301,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                             ),
                             Text(
-                              'Tap any device below or Connect to send immediately',
+                              'Tap any device below to send',
                               style: TextStyle(fontSize: 12, color: p.muted),
                             ),
                           ],
@@ -152,7 +309,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
-                        tooltip: 'Clear staged files',
+                        tooltip: 'Clear',
                         onPressed: () =>
                             ref.read(engineControllerProvider.notifier).clearStagedPaths(),
                         icon: Icon(LucideIcons.x, size: 16, color: p.muted),
@@ -163,62 +320,55 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const SizedBox(height: 12),
               ],
 
-              // 1. Compact Your Device Card
+              // 1. Compact Your Device Card (Zero clutter, transparent Orbit Aperture emblem!)
               SurfaceCard(
                 radius: 22,
                 borderColor: _dragging
                     ? p.cyan
-                    : (st.hasLanConnection ? p.emerald.withValues(alpha: 0.32) : null),
-                tintColor: _dragging ? p.cyan : (st.hasLanConnection ? p.emerald : p.primary),
+                    : (st.hasLanConnection ? p.emerald.withValues(alpha: 0.28) : null),
+                tintColor: _dragging ? p.cyan : null,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       children: [
-                        TintedIconBadge(
-                          icon: Platform.isAndroid || Platform.isIOS
-                              ? LucideIcons.smartphone
-                              : LucideIcons.monitor,
-                          color: st.hasLanConnection ? p.emerald : p.amber,
-                          size: 46,
-                          iconSize: 22,
+                        GestureDetector(
+                          onTap: () {
+                            _triggerScanPulse();
+                            ref.read(engineControllerProvider.notifier).refreshDiscovery();
+                          },
+                          child: RotatingBrandLogo(size: 46, spinning: isSpinning),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 13),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: () => _renameDevice(alias),
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 2),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                alias,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontSize: 18,
-                                                  fontWeight: FontWeight.w800,
-                                                  letterSpacing: -0.3,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Icon(LucideIcons.pencil, size: 13, color: p.muted),
-                                          ],
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _renameDevice(alias),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 2),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          alias,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: -0.3,
+                                          ),
                                         ),
                                       ),
-                                    ),
+                                      const SizedBox(width: 6),
+                                      Icon(LucideIcons.pencil, size: 13, color: p.muted),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
                               const SizedBox(height: 4),
                               Wrap(
@@ -227,7 +377,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   StatusDotPill(
-                                    label: st.hasLanConnection ? 'Ready · Two-Way' : 'Offline',
+                                    label: st.hasLanConnection ? 'Ready' : 'Offline',
                                     color: st.hasLanConnection ? p.emerald : p.amber,
                                   ),
                                   if (st.hasLanConnection)
@@ -238,7 +388,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         HapticFeedback.lightImpact();
                                         ref
                                             .read(engineControllerProvider.notifier)
-                                            .notifyToast('Copied IP ${st.primaryIp}');
+                                            .notifyToast('Copied ${st.primaryIp}', kind: 'success');
                                       },
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -268,68 +418,94 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             ],
                           ),
                         ),
-                        IconButton.outlined(
-                          tooltip: 'My QR Code',
-                          onPressed: () => openConnectHubSheet(
-                            context,
-                            initialTab: 0,
-                            onConnectPeer: (ip, port, fp) => _connectToPeer(
-                              peerKey: '',
-                              ip: ip,
-                              port: port,
-                              fingerprint: fp,
-                            ),
-                          ),
-                          icon: const Icon(LucideIcons.qrCode, size: 18),
-                        ),
                       ],
                     ),
                     const SizedBox(height: 14),
+                    // Crisp, clutter-free Receive mode pill (NO long sentence caption!)
                     Row(
                       children: [
                         Text(
-                          'Incoming',
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.text),
+                          'Receive',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.muted,
+                          ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 12),
                         Expanded(
-                          child: Text(
-                            _incomingCaption(receiveMode),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.5, color: p.muted),
+                          child: PrismSegmentedPill<String>(
+                            options: const [
+                              (value: 'auto_save', label: 'Auto', icon: LucideIcons.zap),
+                              (value: 'ask', label: 'Ask', icon: LucideIcons.shieldCheck),
+                              (value: 'off', label: 'Off', icon: LucideIcons.bellOff),
+                            ],
+                            selected: receiveMode,
+                            accentColor: receiveMode == 'auto_save'
+                                ? p.emerald
+                                : receiveMode == 'off'
+                                    ? p.muted
+                                    : p.primary,
+                            onChanged: (mode) => ref
+                                .read(engineControllerProvider.notifier)
+                                .updateSettings(receiveMode: mode),
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 8),
-                    PrismSegmentedPill<String>(
-                      options: const [
-                        (value: 'ask', label: 'Ask First', icon: LucideIcons.shieldCheck),
-                        (value: 'auto_save', label: 'Auto-Accept', icon: LucideIcons.zap),
-                        (value: 'off', label: 'Off', icon: LucideIcons.bellOff),
-                      ],
-                      selected: receiveMode,
-                      accentColor: receiveMode == 'auto_save'
-                          ? p.emerald
-                          : receiveMode == 'off'
-                              ? p.muted
-                              : p.primary,
-                      onChanged: (mode) => ref
-                          .read(engineControllerProvider.notifier)
-                          .updateSettings(receiveMode: mode),
                     ),
                   ],
                 ),
               ),
 
-              // 2. Active Connected Rooms (Desktop & Mobile Quick Access)
+              const SizedBox(height: 12),
+
+              // 2. Unmistakable Send & Receive Quick Buttons for everyday users!
+              Row(
+                children: [
+                  Expanded(
+                    child: PrismGradientButton(
+                      label: 'Send',
+                      icon: LucideIcons.arrowUpFromLine,
+                      colors: [p.primary, p.cyan],
+                      onPressed: _openQuickSendPicker,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: () => openConnectHubSheet(
+                        context,
+                        initialTab: 0,
+                        onConnectPeer: (ip, port, fp) => _connectToPeer(
+                          peerKey: '',
+                          ip: ip,
+                          port: port,
+                          fingerprint: fp,
+                        ),
+                      ),
+                      icon: Icon(LucideIcons.qrCode, size: 17, color: p.cyan),
+                      label: const Text(
+                        'Receive',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+
+              // 3. Active Connected Devices
               if (st.appSessions.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 Row(
                   children: [
                     Text(
-                      'ACTIVE CONNECTIONS',
+                      'CONNECTED',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -359,7 +535,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
               const SizedBox(height: 16),
 
-              // 3. Nearby Devices Discovery List
+              // 4. Nearby Devices List
               Row(
                 children: [
                   Text(
@@ -388,16 +564,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   TextButton.icon(
                     onPressed: st.refreshingPeers
                         ? null
-                        : () => ref.read(engineControllerProvider.notifier).refreshDiscovery(),
-                    icon: st.refreshingPeers
-                        ? SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: p.cyan),
-                          )
-                        : Icon(LucideIcons.refreshCw, size: 14, color: p.cyan),
+                        : () {
+                            _triggerScanPulse();
+                            ref.read(engineControllerProvider.notifier).refreshDiscovery();
+                          },
+                    icon: Icon(LucideIcons.refreshCw, size: 14, color: p.cyan),
                     label: Text(
-                      st.refreshingPeers ? 'Scanning...' : 'Refresh',
+                      st.refreshingPeers ? 'Scanning...' : 'Scan',
                       style: TextStyle(color: p.cyan, fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -410,20 +583,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
                   child: Column(
                     children: [
-                      TintedIconBadge(
-                        icon: LucideIcons.radar,
-                        color: p.cyan,
-                        size: 52,
-                        iconSize: 24,
-                      ),
-                      const SizedBox(height: 12),
+                      RotatingBrandLogo(size: 54, spinning: isSpinning),
+                      const SizedBox(height: 14),
                       const Text(
-                        'Looking for Nearby Devices',
+                        'Looking for nearby devices',
                         style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        'Open the app on another phone or PC on the same Wi-Fi or hotspot — or connect directly via QR or IP.',
+                        'Connect both devices to the same Wi-Fi or hotspot',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 12.5, color: p.muted),
                       ),
@@ -434,7 +602,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         alignment: WrapAlignment.center,
                         children: [
                           PrismGradientButton(
-                            label: PlatformBridge.isMobile ? 'Scan QR / Connect' : 'Connect via QR / IP',
+                            label: PlatformBridge.isMobile ? 'Scan QR' : 'Show QR',
                             icon: PlatformBridge.isMobile ? LucideIcons.scanLine : LucideIcons.qrCode,
                             onPressed: () => openConnectHubSheet(
                               context,
@@ -472,7 +640,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     for (final peer in st.peers) ...[
                       _NearbyPeerTile(
                         peer: peer,
-                        connecting: _connectingPeerId == peer.deviceId || _connectingPeerId == peer.ip,
+                        connecting:
+                            _connectingPeerId == peer.deviceId || _connectingPeerId == peer.ip,
                         connectedSession: st.appSessions
                             .where((s) => s.peerDeviceId == peer.deviceId || s.peerIp == peer.ip)
                             .firstOrNull,
@@ -517,6 +686,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 }
 
+class _QuickPickChip extends StatelessWidget {
+  const _QuickPickChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: p.surfaceAlt.withValues(alpha: 0.78),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 17, color: color),
+            const SizedBox(width: 8),
+            Text(label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ActiveRoomTile extends StatelessWidget {
   const _ActiveRoomTile({
     required this.session,
@@ -556,7 +764,7 @@ class _ActiveRoomTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${session.peerIp} · Code ${session.verificationCode}',
+                  session.peerIp,
                   style: AppTheme.mono(size: 11.5, color: p.muted),
                 ),
               ],
@@ -566,9 +774,10 @@ class _ActiveRoomTile extends StatelessWidget {
             onPressed: onOpen,
             style: FilledButton.styleFrom(
               backgroundColor: p.emerald,
+              foregroundColor: readableOnColor(p.emerald),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             ),
-            child: const Text('Open Room'),
+            child: const Text('Open', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
           const SizedBox(width: 4),
           IconButton(
@@ -647,18 +856,17 @@ class _NearbyPeerTile extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Waiting...',
+                    'Connecting...',
                     style: TextStyle(fontSize: 12.5, color: p.cyan, fontWeight: FontWeight.w600),
                   ),
                 ],
               )
             else if (isConnected)
-              StatusDotPill(label: 'Open Room', color: p.emerald)
+              StatusDotPill(label: 'Open', color: p.emerald)
             else
-              FilledButton.icon(
+              FilledButton(
                 onPressed: onTap,
-                icon: const Icon(LucideIcons.arrowLeftRight, size: 14),
-                label: const Text('Connect'),
+                child: const Text('Share'),
               ),
           ],
         ),
