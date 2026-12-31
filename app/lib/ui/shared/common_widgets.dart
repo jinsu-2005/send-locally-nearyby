@@ -672,3 +672,169 @@ class ActiveTransferCard extends StatelessWidget {
     );
   }
 }
+
+/// Zero-black-screen, keyboard-safe Prism Glass bottom sheet for single-field text/number input.
+/// Always pops using its own `sheetCtx` after unfocusing the IME — never corrupts GoRouter branches!
+Future<String?> showPrismTextInputSheet(
+  BuildContext context, {
+  required String title,
+  required String initialValue,
+  String? subtitle,
+  String? hintText,
+  String confirmLabel = 'Save',
+  bool numeric = false,
+  int maxLines = 1,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    useRootNavigator: true,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetCtx) => _PrismTextInputSheetBody(
+      title: title,
+      initialValue: initialValue,
+      subtitle: subtitle,
+      hintText: hintText,
+      confirmLabel: confirmLabel,
+      numeric: numeric,
+      maxLines: maxLines,
+    ),
+  );
+}
+
+class _PrismTextInputSheetBody extends StatefulWidget {
+  const _PrismTextInputSheetBody({
+    required this.title,
+    required this.initialValue,
+    this.subtitle,
+    this.hintText,
+    required this.confirmLabel,
+    required this.numeric,
+    required this.maxLines,
+  });
+
+  final String title;
+  final String initialValue;
+  final String? subtitle;
+  final String? hintText;
+  final String confirmLabel;
+  final bool numeric;
+  final int maxLines;
+
+  @override
+  State<_PrismTextInputSheetBody> createState() => _PrismTextInputSheetBodyState();
+}
+
+class _PrismTextInputSheetBodyState extends State<_PrismTextInputSheetBody> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _dismiss([String? value]) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).pop(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final inset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 0, 12, 12 + inset),
+      child: Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: p.border),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: p.isDark ? 0.5 : 0.16),
+                  blurRadius: 28,
+                  offset: const Offset(0, -4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: p.border,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  widget.title,
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+                if (widget.subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.subtitle!,
+                    style: TextStyle(fontSize: 12.5, color: p.muted),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _ctrl,
+                  autofocus: true,
+                  maxLines: widget.maxLines,
+                  keyboardType:
+                      widget.numeric ? TextInputType.number : TextInputType.text,
+                  style: widget.numeric ? AppTheme.mono(size: 15) : null,
+                  onSubmitted: (_) {
+                    final v = _ctrl.text.trim();
+                    if (v.isNotEmpty) _dismiss(v);
+                  },
+                  decoration: InputDecoration(hintText: widget.hintText),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => _dismiss(null),
+                      child: const Text('Cancel'),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      onPressed: () {
+                        final v = _ctrl.text.trim();
+                        if (v.isEmpty) return;
+                        _dismiss(v);
+                      },
+                      child: Text(widget.confirmLabel),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
